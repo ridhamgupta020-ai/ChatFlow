@@ -11,7 +11,8 @@ import {
   getDoc,
   getDocs,
   setDoc,
-  deleteDoc
+  deleteDoc,
+  runTransaction
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { CallSession, CallType, CallStatus, WebRTCSignaling } from '../types';
@@ -44,11 +45,27 @@ class CallService {
 
   async updateCallStatus(callId: string, status: CallStatus) {
     try {
-      const updateData: any = { status };
-      if (status === 'ended') {
-        updateData.endTime = serverTimestamp();
-      }
-      await updateDoc(doc(db, this.collectionName, callId), updateData);
+      const callRef = doc(db, this.collectionName, callId);
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(callRef);
+        if (!snapshot.exists()) throw new Error('This call no longer exists.');
+
+        const call = snapshot.data() as CallSession;
+        if (call.status === 'ended' && status === 'ended') return;
+
+        const update: Partial<CallSession> = { status };
+        if (status === 'ended') {
+          const startedAt = typeof call.startTime?.toMillis === 'function'
+            ? call.startTime.toMillis()
+            : call.startTime instanceof Date ? call.startTime.getTime() : Number.NaN;
+          update.endTime = serverTimestamp();
+          if (Number.isFinite(startedAt)) {
+            update.duration = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+          }
+        }
+
+        transaction.update(callRef, update);
+      });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `${this.collectionName}/${callId}`);
     }

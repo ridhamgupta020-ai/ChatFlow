@@ -57,8 +57,6 @@ export const CallInsights: React.FC = () => {
     const participants = new Set(history.flatMap(c => c.participants));
     participants.delete(user?.uid || '');
 
-    const avgDuration = completed.length > 0 ? (totalMins / completed.length).toFixed(1) : '0';
-    
     // Find most contacted
     const contactCounts = new Map<string, number>();
     history.forEach(c => {
@@ -84,7 +82,6 @@ export const CallInsights: React.FC = () => {
       videoCalls,
       videoRatio: totalCount > 0 ? Math.round((videoCalls / totalCount) * 100) : 0,
       uniqueContacts: participants.size,
-      avgDuration,
       mostContactedId
     };
   }, [history, user]);
@@ -97,7 +94,8 @@ export const CallInsights: React.FC = () => {
 
     return days.map(day => {
       const dayCalls = history.filter(c => {
-        const date = (c.startTime as any)?.toDate?.() || new Date();
+        const date = (c.startTime as any)?.toDate?.();
+        if (!(date instanceof Date) || Number.isNaN(date.getTime())) return false;
         return isSameDay(date, day);
       });
       return {
@@ -293,7 +291,7 @@ export const CallInsights: React.FC = () => {
               <div className="bg-zinc-900 rounded-[40px] p-8 text-white relative overflow-hidden h-full flex flex-col justify-between">
                  <div>
                    <div className="flex items-center justify-between mb-8">
-                     <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-400">Node Spotlight</span>
+                     <span className="text-[10px] font-black uppercase tracking-[0.2em] text-emerald-400">Most contacted</span>
                      <MoreHorizontal className="h-5 w-5 text-white/30" />
                    </div>
                    
@@ -307,7 +305,7 @@ export const CallInsights: React.FC = () => {
                  <div className="mt-10 pt-10 border-t border-white/5 space-y-6">
                     <div className="flex items-center justify-between">
                        <p className="text-zinc-400 text-xs font-bold uppercase tracking-widest">Global Status</p>
-                       <span className="h-2 w-2 bg-emerald-500 rounded-full animate-ping" />
+                       <span className="text-[10px] font-bold text-emerald-400">From your call history</span>
                     </div>
                     <div className="space-y-4">
                        <MetricRow label="Calls in history" value={`${stats.totalCount}`} />
@@ -459,7 +457,7 @@ const MostContacted: React.FC<{ userId: string }> = ({ userId }) => {
           />
           <div>
              <h4 className="text-lg font-bold truncate leading-tight">{userData?.displayName || 'Loading...'}</h4>
-             <p className="text-xs text-zinc-500 font-medium">Favorite Collab Node</p>
+             <p className="text-xs text-zinc-500 font-medium">Most frequent call participant</p>
           </div>
        </div>
     </div>
