@@ -44,6 +44,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const audioChunksRef = useRef<Blob[]>([]);
   const discardRecordingRef = useRef(false);
   const recordingDurationRef = useRef(0);
+  const typingStatusRef = useRef(false);
 
   useEffect(() => {
     if (draft.chatId !== chatId) {
@@ -63,9 +64,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
   }, [text, chatId, draft.chatId]);
 
+  useEffect(() => {
+    typingStatusRef.current = false;
+    return () => {
+      if (typingStatusRef.current) onTyping(false);
+    };
+  }, [chatId]);
+
+  const updateTypingStatus = (isTyping: boolean) => {
+    if (typingStatusRef.current === isTyping) return;
+    typingStatusRef.current = isTyping;
+    onTyping(isTyping);
+  };
+
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setDraft({ chatId, text: e.target.value });
-    onTyping(e.target.value.length > 0);
+    updateTypingStatus(e.target.value.length > 0);
     
     // Auto resize
     if (textareaRef.current) {
@@ -88,6 +102,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     try {
       await onSendMessage(text);
       setDraft({ chatId, text: '' });
+      updateTypingStatus(false);
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
     } catch (error) {
       console.error('Failed to send the message.', error);
@@ -213,7 +228,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   return (
-    <div className="relative border-t border-[#f0f2f5] bg-white/60 backdrop-blur-3xl px-8 py-5" {...getRootProps()} onPaste={handlePaste}>
+    <div className="relative border-t border-[#f0f2f5] bg-white/60 px-3 py-3 sm:px-6 sm:py-4" {...getRootProps()} onPaste={handlePaste}>
       <input {...getInputProps()} />
 
       {actionError && (

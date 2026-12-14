@@ -1032,7 +1032,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
           if (user) {
             await chatService.sendMessage(chatId, user.uid, text, 'text', undefined, replyingTo?.messageId);
             setReplyingTo(null);
-            chatService.setTyping(chatId, user.uid, false);
           }
         }}
         onSendMedia={async (file, duration) => {
@@ -1041,7 +1040,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
           }
         }}
         onTyping={(isTyping) => {
-          if (user) chatService.setTyping(chatId, user.uid, isTyping);
+          if (user) {
+            void chatService.setTyping(chatId, user.uid, isTyping).catch((error: unknown) => {
+              console.error('Failed to update typing status.', error);
+            });
+          }
         }}
         replyingTo={replyingTo ? { text: replyingTo.text || 'Media', senderName: replyingTo.senderId === user?.uid ? 'Me' : 'Partner' } : null}
         onCancelReply={() => setReplyingTo(null)}

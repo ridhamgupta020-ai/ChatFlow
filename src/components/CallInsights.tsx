@@ -21,7 +21,7 @@ import { db } from '../lib/firebase';
 
 type FilterType = 'all' | 'missed' | 'completed' | 'video' | 'audio';
 
-export const CallInsights: React.FC = () => {
+export const CallInsights: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const { user } = useAuth();
   const [history, setHistory] = useState<CallSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -150,6 +150,14 @@ export const CallInsights: React.FC = () => {
              animate={{ opacity: 1, y: 0 }}
              className="space-y-1"
            >
+              <button
+                type="button"
+                onClick={onBack}
+                className="mb-3 inline-flex items-center gap-2 text-sm font-semibold text-[#54656f] md:hidden"
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back to chats
+              </button>
               <div className="flex items-center space-x-2 text-emerald-500 mb-1">
                  <Sparkles className="h-4 w-4" />
                  <span className="text-[10px] font-black uppercase tracking-[0.2em]">Platform Intelligence</span>

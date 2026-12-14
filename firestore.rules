@@ -63,6 +63,15 @@ service cloud.firestore {
           get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
     }
 
+    function acceptsDirectMessages(data) {
+      let recipientId = data.participants[0] == request.auth.uid
+        ? data.participants[1]
+        : data.participants[0];
+      let profilePath = /databases/$(database)/documents/public_profiles/$(recipientId);
+      return exists(profilePath) &&
+        get(profilePath).data.get('privacySettings', {}).get('allowDirectMessages', true) == true;
+    }
+
     match /users/{userId} {
       function isValidUser(data) {
         return data.keys().hasOnly([
@@ -201,6 +210,8 @@ service cloud.firestore {
           request.resource.data.chatId == chatId) &&
         request.resource.data.createdAt == request.time &&
         validChat(request.resource.data) &&
+        (request.resource.data.type != 'one-to-one' ||
+          acceptsDirectMessages(request.resource.data)) &&
         (request.resource.data.type != 'group' ||
           request.resource.data.get('admins', []) == [request.auth.uid]);
       allow update: if isParticipant() &&

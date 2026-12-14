@@ -5,11 +5,11 @@ import { motion } from 'motion/react';
 
 export const Login: React.FC = () => {
   return (
-    <div className="flex h-screen w-full items-center justify-center bg-[#F0F2F5]">
+    <div className="flex min-h-dvh w-full items-center justify-center bg-[#F0F2F5] p-4">
       <motion.div 
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
-        className="flex h-[500px] w-[400px] flex-col items-center justify-center space-y-8 rounded-2xl bg-white p-12 shadow-xl"
+        className="flex min-h-[500px] w-full max-w-[400px] flex-col items-center justify-center space-y-8 rounded-2xl bg-white p-8 shadow-xl sm:p-12"
       >
         <div className="flex aspect-square w-24 items-center justify-center rounded-full bg-[#00a884]">
           <LogIn className="h-12 w-12 text-white" />

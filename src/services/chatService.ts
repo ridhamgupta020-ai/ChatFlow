@@ -10,6 +10,7 @@ import {
   setDoc, 
   updateDoc,
   getDocs,
+  getDocFromServer,
   limit,
   runTransaction,
   writeBatch
@@ -18,9 +19,15 @@ import { deleteObject, ref, uploadBytesResumable } from 'firebase/storage';
 import { db, storage } from '../lib/firebase';
 import { Message, Reaction } from '../types';
 
+function encodeDirectChatParticipant(uid: string): string {
+  return Array.from(new TextEncoder().encode(uid), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export const chatService = {
   // ... existing methods ...
   async getOrCreateChat(userA: string, userB: string): Promise<string> {
+    if (userA === userB) throw new Error('You cannot start a conversation with yourself.');
+
     const participants = [userA, userB].sort();
     const chatsRef = collection(db, 'chats');
     const q = query(
@@ -35,13 +42,28 @@ export const chatService = {
       return snapshot.docs[0].id;
     }
 
+    const recipientProfile = await getDocFromServer(doc(db, 'public_profiles', userB));
+    if (recipientProfile.data()?.privacySettings?.allowDirectMessages === false) {
+      throw new Error('This person is not accepting new direct messages.');
+    }
+
     // Create new chat
-    const chatId = `direct_${participants.join('_')}`;
+    const chatId = `direct_${participants.map(encodeDirectChatParticipant).join('_')}`;
     const chatRef = doc(db, 'chats', chatId);
 
     return runTransaction(db, async (transaction) => {
       const existingChat = await transaction.get(chatRef);
-      if (existingChat.exists()) return chatRef.id;
+      if (existingChat.exists()) {
+        const existingParticipants = existingChat.data().participants;
+        if (
+          !Array.isArray(existingParticipants) ||
+          existingParticipants.length !== participants.length ||
+          existingParticipants.some((participant: string, index: number) => participant !== participants[index])
+        ) {
+          throw new Error('A conversation ID conflict was detected. Please try again.');
+        }
+        return chatRef.id;
+      }
 
       transaction.set(chatRef, {
         chatId: chatRef.id,

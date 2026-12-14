@@ -38,7 +38,9 @@ function ChatApp() {
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-[#F0F2F5] p-0 lg:p-4">
       <div className="flex h-full w-full overflow-hidden rounded-none shadow-2xl bg-white lg:rounded-lg">
-        <div className={`h-full w-full shrink-0 md:flex md:w-[380px] ${selectedChatId && viewMode === 'chats' ? 'hidden' : 'flex'}`}>
+        <div className={`h-full w-full shrink-0 md:flex md:w-[380px] ${
+          (selectedChatId && viewMode === 'chats') || viewMode === 'insights' ? 'hidden md:flex' : 'flex'
+        }`}>
           <Sidebar
             selectedChatId={selectedChatId}
             onSelectChat={(id) => {
@@ -53,7 +55,7 @@ function ChatApp() {
         </div>
         {viewMode === 'insights' ? (
           <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-gray-500">Loading call insights…</div>}>
-            <CallInsights />
+            <CallInsights onBack={() => setViewMode('chats')} />
           </Suspense>
         ) : selectedChatId ? (
           <div className={`h-full w-full min-w-0 ${selectedChatId && viewMode === 'chats' ? 'flex' : 'hidden md:flex'}`}>

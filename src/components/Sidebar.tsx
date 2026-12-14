@@ -27,6 +27,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectChat, onViewInsights, 
   const [viewMode, setViewMode] = useState<ViewMode>('chats');
   const [selectedProfileUserId, setSelectedProfileUserId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<'all' | 'unread' | 'groups'>('all');
+  const [actionError, setActionError] = useState<string | null>(null);
   
   // Group creation state
   const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
@@ -69,11 +70,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectChat, onViewInsights, 
 
   const handleCreateGroup = async () => {
     if (!groupName.trim() || selectedUsers.length === 0 || !user) return;
-    const chatId = await chatService.createGroup(groupName, [...selectedUsers, user.uid]);
-    onSelectChat(chatId);
-    setViewMode('chats');
-    setGroupName('');
-    setSelectedUsers([]);
+    try {
+      const chatId = await chatService.createGroup(groupName, [...selectedUsers, user.uid]);
+      onSelectChat(chatId);
+      setViewMode('chats');
+      setGroupName('');
+      setSelectedUsers([]);
+      setActionError(null);
+    } catch (error) {
+      console.error('Failed to create a group chat.', error);
+      setActionError(error instanceof Error ? error.message : 'The group could not be created.');
+    }
   };
 
   return (
@@ -152,6 +159,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectChat, onViewInsights, 
           />
         </div>
 
+        {actionError && (
+          <p className="mx-4 mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">
+            {actionError}
+          </p>
+        )}
+
         {viewMode === 'chats' && (
           <div className="flex items-center space-x-1.5 overflow-x-auto no-scrollbar scroll-smooth">
             {(['all', 'unread', 'groups'] as const).map((filter) => (
@@ -184,9 +197,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectChat, onViewInsights, 
                <div 
                  key={u.uid} 
                  onClick={async () => {
-                    const chatId = await chatService.getOrCreateChat(user!.uid, u.uid);
-                    onSelectChat(chatId);
-                    setViewMode('chats');
+                    try {
+                      const chatId = await chatService.getOrCreateChat(user!.uid, u.uid);
+                      onSelectChat(chatId);
+                      setViewMode('chats');
+                      setActionError(null);
+                    } catch (error) {
+                      console.error('Failed to start a direct conversation.', error);
+                      setActionError(error instanceof Error ? error.message : 'The conversation could not be started.');
+                    }
                  }}
                  className="flex cursor-pointer items-center px-3 py-3 transition-colors hover:bg-[#f5f6f6]"
                >

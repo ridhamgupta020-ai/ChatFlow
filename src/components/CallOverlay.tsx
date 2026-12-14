@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Mic, MicOff, Video, VideoOff, PhoneOff, Phone, 
-  Maximize2, Minimize2, Users, LayoutGrid, 
-  Settings, MessageSquare, Hand, Sparkles, Loader2
+  Users, LayoutGrid,
+  Loader2
 } from 'lucide-react';
 import { CallSession, CallType, WebRTCSignaling } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -25,9 +25,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(session.type === 'audio');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [isConnecting, setIsConnecting] = useState(true);
-  const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
-  const [isRecording, setIsRecording] = useState(false);
   
   const peerConnections = useRef<Map<string, RTCPeerConnection>>(new Map());
   const makingOffer = useRef<Map<string, boolean>>(new Map());
@@ -129,7 +126,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
     } catch (err) {
       console.error("Media access error:", err);
       // Fallback to audio-only if video fails
-      if (session.type === 'video') {
+      if (session.type === 'video' && isCallMountedRef.current) {
          try {
            const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
            if (!isCallMountedRef.current) {
@@ -179,6 +176,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
     });
 
     pc.onnegotiationneeded = async () => {
+      if (!isCallMountedRef.current) return;
       try {
         console.log("Negotiation needed for:", targetUserId, "State:", pc.signalingState);
         makingOffer.current.set(targetUserId, true);
@@ -195,12 +193,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
     };
 
     pc.onicecandidate = (event) => {
-      if (event.candidate && user) {
+      if (event.candidate && user && isCallMountedRef.current) {
         callService.addSignal(session.callId, user.uid, targetUserId, 'candidate', event.candidate);
       }
     };
 
     pc.ontrack = (event) => {
+      if (!isCallMountedRef.current) return;
       console.log("Received remote track from:", targetUserId, event.track.kind);
       // Use existing stream or create new one from track
       const incomingStream = event.streams[0] || new MediaStream([event.track]);
@@ -220,7 +219,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
           return next;
         }
       });
-      setIsConnecting(false);
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -257,6 +255,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
   };
 
   const handleIncomingSignal = async (signal: WebRTCSignaling, stream: MediaStream) => {
+    if (!isCallMountedRef.current) return;
     const pc = createOrGetPeerConnection(signal.from, stream);
     
     try {
@@ -506,22 +505,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
                  icon={isVideoOff ? VideoOff : Video} 
                  label={isVideoOff ? "Off" : "Video"}
                  color={isVideoOff ? "text-rose-500 bg-rose-500/10 border-rose-500/20" : "text-white bg-white/5 border-white/10"} 
-               />
-
-               <div className="h-10 w-[1px] bg-white/10 mx-2" />
-
-               <ControlButton 
-                 onClick={() => {}} 
-                 icon={Sparkles} 
-                 label="Filter"
-                 color="text-purple-400 bg-purple-400/5 hover:bg-purple-400/10 border-purple-400/20" 
-               />
-
-               <ControlButton 
-                 onClick={() => {}} 
-                 icon={Hand} 
-                 label="Action"
-                 color="text-amber-400 bg-amber-400/5 hover:bg-amber-400/10 border-amber-400/20" 
                />
 
                <button 

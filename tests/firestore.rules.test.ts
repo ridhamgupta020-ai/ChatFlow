@@ -163,6 +163,16 @@ test('participants can create messages, but outsiders cannot', async () => {
 });
 
 test('a chat can be created with its final document ID and cannot claim another ID', async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc('public_profiles/bob').set({
+      uid: 'bob',
+      displayName: 'Bob',
+      photoURL: '',
+      isOnline: true,
+      lastSeen: new Date(),
+    });
+  });
+
   const alice = environment.authenticatedContext('alice', { email_verified: true }).firestore();
   const id = `direct_${crypto.randomUUID().replaceAll('-', '')}`;
 
@@ -175,6 +185,28 @@ test('a chat can be created with its final document ID and cannot claim another 
   }));
   await assertFails(alice.doc(`chats/${id}_wrong`).set({
     chatId: id,
+    participants: ['alice', 'bob'],
+    type: 'one-to-one',
+    unreadCount: {},
+    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+  }));
+});
+
+test('direct chats respect the recipient direct-message privacy setting', async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc('public_profiles/bob').set({
+      uid: 'bob',
+      displayName: 'Bob',
+      photoURL: '',
+      isOnline: false,
+      lastSeen: new Date(),
+      privacySettings: { allowDirectMessages: false },
+    });
+  });
+
+  const alice = environment.authenticatedContext('alice', { email_verified: true }).firestore();
+  await assertFails(alice.doc('chats/direct_alice_bob').set({
+    chatId: 'direct_alice_bob',
     participants: ['alice', 'bob'],
     type: 'one-to-one',
     unreadCount: {},
