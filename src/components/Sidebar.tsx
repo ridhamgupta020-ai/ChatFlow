@@ -48,7 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onSelectChat, onViewInsights, 
     });
 
     // Listen to all users for start-new-chat
-    const usersQ = query(collection(db, 'users'), limit(50));
+    const usersQ = query(collection(db, 'public_profiles'), limit(50));
     const unsubUsers = onSnapshot(usersQ, (snapshot) => {
       setAllUsers(snapshot.docs.map(d => ({ ...d.data(), uid: d.id } as User)).filter(u => u.uid !== user.uid));
     }, (error) => {
@@ -382,10 +382,10 @@ const ChatItem: React.FC<{
     if (chat.type === 'one-to-one' && user) {
       const partnerId = chat.participants.find(id => id !== user.uid);
       if (partnerId) {
-         const unsub = onSnapshot(doc(db, 'users', partnerId), (doc) => {
+         const unsub = onSnapshot(doc(db, 'public_profiles', partnerId), (doc) => {
            setPartner(doc.data() as User);
          }, (error) => {
-           handleFirestoreError(error, OperationType.GET, `users/${partnerId}`);
+           handleFirestoreError(error, OperationType.GET, `public_profiles/${partnerId}`);
          });
          return unsub;
       }

@@ -18,7 +18,7 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({ call, onAc
 
   useEffect(() => {
     const fetchCaller = async () => {
-      const userRef = doc(db, 'users', call.hostId);
+      const userRef = doc(db, 'public_profiles', call.hostId);
       const userDoc = await getDoc(userRef);
       if (userDoc.exists()) {
         const data = userDoc.data();

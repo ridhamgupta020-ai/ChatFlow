@@ -444,7 +444,7 @@ const MostContacted: React.FC<{ userId: string }> = ({ userId }) => {
 
   useEffect(() => {
     const fetch = async () => {
-      const snap = await getDoc(doc(db, 'users', userId));
+      const snap = await getDoc(doc(db, 'public_profiles', userId));
       if (snap.exists()) setUserData(snap.data());
     };
     fetch();
@@ -472,7 +472,7 @@ const CallRow: React.FC<{ call: CallSession, currentUserId: string, index: numbe
 
   useEffect(() => {
     const fetchPartner = async () => {
-      const docSnap = await getDoc(doc(db, 'users', partnerId));
+      const docSnap = await getDoc(doc(db, 'public_profiles', partnerId));
       if (docSnap.exists()) setPartner(docSnap.data());
     };
     fetchPartner();

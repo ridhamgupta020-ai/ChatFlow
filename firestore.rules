@@ -21,6 +21,41 @@ service cloud.firestore {
         id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    match /public_profiles/{userId} {
+      function isValidPublicProfile(data) {
+        return data.keys().hasOnly([
+            'uid', 'displayName', 'photoURL', 'lastSeen', 'isOnline',
+            'username', 'bio', 'bannerURL', 'statusMessage', 'statusEmoji',
+            'availability', 'socialLinks', 'interests', 'privacySettings'
+          ]) &&
+          data.uid == userId &&
+          data.displayName is string && data.displayName.size() <= 100 &&
+          data.photoURL is string && data.photoURL.size() <= 2048 &&
+          data.lastSeen is timestamp &&
+          data.isOnline is bool &&
+          data.get('username', '') is string &&
+          data.get('username', '').size() <= 50 &&
+          (data.get('username', '') == '' ||
+            data.get('username', '').matches('^[a-z0-9_]{3,30}$')) &&
+          data.get('bio', '') is string && data.get('bio', '').size() <= 1000 &&
+          data.get('bannerURL', '') is string &&
+          data.get('bannerURL', '').size() <= 2048 &&
+          data.get('statusMessage', '') is string &&
+          data.get('statusMessage', '').size() <= 500 &&
+          data.get('statusEmoji', '') is string &&
+          data.get('statusEmoji', '').size() <= 10 &&
+          data.get('availability', 'online') in ['online', 'busy', 'away', 'offline'] &&
+          data.get('interests', []) is list &&
+          data.get('socialLinks', {}) is map &&
+          data.get('privacySettings', {}) is map;
+      }
+
+      allow get, list: if isSignedIn();
+      allow create, update: if isOwner(userId) &&
+        isValidPublicProfile(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
     function isChatParticipant(chatId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/chats/$(chatId)) &&
@@ -58,7 +93,8 @@ service cloud.firestore {
           data.get('privacySettings', {}) is map;
       }
 
-      allow get, list: if isSignedIn() && isValidId(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
       allow create: if isOwner(userId) &&
         request.resource.data.keys().hasAll([
           'uid', 'displayName', 'isOnline', 'lastSeen'
@@ -152,7 +188,8 @@ service cloud.firestore {
         request.resource.data.keys().hasAll([
           'chatId', 'participants', 'type', 'createdAt'
         ]) &&
-        request.resource.data.chatId == '' &&
+        (request.resource.data.chatId == '' ||
+          request.resource.data.chatId == chatId) &&
         request.resource.data.createdAt == request.time &&
         validChat(request.resource.data) &&
         (request.resource.data.type != 'group' ||

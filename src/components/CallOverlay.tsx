@@ -528,7 +528,7 @@ const RemoteVideo: React.FC<{ stream: MediaStream, userId: string }> = ({ stream
   useEffect(() => {
     const fetchUser = async () => {
       try {
-        const userDoc = await getDoc(doc(db, 'users', userId));
+        const userDoc = await getDoc(doc(db, 'public_profiles', userId));
         if (userDoc.exists()) {
           setUserName(userDoc.data().displayName);
           setPhotoURL(userDoc.data().photoURL);

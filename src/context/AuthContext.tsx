@@ -7,6 +7,7 @@ import {
   onSnapshot,
   serverTimestamp,
   setDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { User } from '../types';
@@ -71,11 +72,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user?.uid) return;
 
     const userDocRef = doc(db, 'users', user.uid);
+    const publicProfileRef = doc(db, 'public_profiles', user.uid);
     const updatePresence = (isOnline: boolean) => {
-      void setDoc(userDocRef, {
-        isOnline,
-        lastSeen: serverTimestamp(),
-      }, { merge: true }).catch((error: unknown) => {
+      const batch = writeBatch(db);
+      const presence = { isOnline, lastSeen: serverTimestamp() };
+      batch.set(userDocRef, presence, { merge: true });
+      batch.set(publicProfileRef, presence, { merge: true });
+      void batch.commit().catch((error: unknown) => {
         console.error('Failed to update user presence.', error);
       });
     };
@@ -128,6 +131,24 @@ async function initializeProfile(
     isOnline: true,
     email: deleteField(),
     fcmTokens: deleteField(),
+  }, { merge: true });
+
+  await setDoc(doc(db, 'public_profiles', firebaseUser.uid), {
+    uid: firebaseUser.uid,
+    displayName: firebaseUser.displayName || 'Anonymous',
+    photoURL: firebaseUser.photoURL ||
+      `https://ui-avatars.com/api/?name=${encodeURIComponent(firebaseUser.displayName || 'Anonymous')}`,
+    lastSeen: serverTimestamp(),
+    isOnline: true,
+    ...(previousData?.username !== undefined && { username: previousData.username }),
+    ...(previousData?.bio !== undefined && { bio: previousData.bio }),
+    ...(previousData?.bannerURL !== undefined && { bannerURL: previousData.bannerURL }),
+    ...(previousData?.statusMessage !== undefined && { statusMessage: previousData.statusMessage }),
+    ...(previousData?.statusEmoji !== undefined && { statusEmoji: previousData.statusEmoji }),
+    ...(previousData?.availability !== undefined && { availability: previousData.availability }),
+    ...(previousData?.socialLinks !== undefined && { socialLinks: previousData.socialLinks }),
+    ...(previousData?.interests !== undefined && { interests: previousData.interests }),
+    ...(previousData?.privacySettings !== undefined && { privacySettings: previousData.privacySettings }),
   }, { merge: true });
 
   await setDoc(doc(db, 'users', firebaseUser.uid, 'private_data', 'account'), {
