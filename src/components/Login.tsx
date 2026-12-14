@@ -15,7 +15,7 @@ export const Login: React.FC = () => {
           <LogIn className="h-12 w-12 text-white" />
         </div>
         <div className="text-center">
-          <h1 className="text-3xl font-bold text-gray-800">Echo Chat</h1>
+          <h1 className="text-3xl font-bold text-gray-800">ChatFlow</h1>
           <p className="mt-2 text-gray-500">Connect with friends in real-time</p>
         </div>
         <button

@@ -8,7 +8,7 @@ export const EmptyState: React.FC = () => {
         <div className="mb-8 flex aspect-square w-64 items-center justify-center rounded-full bg-[#f0f2f5]">
            <MessageSquare className="h-32 w-32 text-[#d1d7db]" />
         </div>
-        <h1 className="text-3xl font-light text-[#41525d]">Echo Chat for Web</h1>
+        <h1 className="text-3xl font-light text-[#41525d]">ChatFlow for Web</h1>
         <p className="mt-4 max-w-sm text-sm text-[#667781] leading-relaxed">
           Send and receive messages in real-time. Start a new conversation by clicking the plus icon in the sidebar.
         </p>

@@ -12,6 +12,7 @@ import {
   getDocs,
   getDocFromServer,
   limit,
+  runTransaction,
   writeBatch
 } from 'firebase/firestore';
 import { deleteObject, ref, uploadBytesResumable } from 'firebase/storage';
@@ -36,22 +37,29 @@ export const chatService = {
     }
 
     // Create new chat
-    const newChatRef = await addDoc(chatsRef, {
-      chatId: '', // placeholder
-      participants,
-      type: 'one-to-one',
-      unreadCount: {},
-      createdAt: serverTimestamp(),
+    const chatId = `direct_${participants.join('_')}`;
+    const chatRef = doc(db, 'chats', chatId);
+
+    return runTransaction(db, async (transaction) => {
+      const existingChat = await transaction.get(chatRef);
+      if (existingChat.exists()) return chatRef.id;
+
+      transaction.set(chatRef, {
+        chatId: chatRef.id,
+        participants,
+        type: 'one-to-one',
+        unreadCount: {},
+        createdAt: serverTimestamp(),
+      });
+
+      return chatRef.id;
     });
-    
-    await updateDoc(newChatRef, { chatId: newChatRef.id });
-    return newChatRef.id;
   },
 
   async createGroup(name: string, participants: string[]): Promise<string> {
-    const chatsRef = collection(db, 'chats');
-    const newChatRef = await addDoc(chatsRef, {
-      chatId: '',
+    const newChatRef = doc(collection(db, 'chats'));
+    await setDoc(newChatRef, {
+      chatId: newChatRef.id,
       participants,
       admins: [participants[participants.length - 1]], // The creator is most likely the last added in current logic
       type: 'group',
@@ -61,7 +69,6 @@ export const chatService = {
       photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=00a884&color=fff`,
     });
 
-    await updateDoc(newChatRef, { chatId: newChatRef.id });
     return newChatRef.id;
   },
 

@@ -25,6 +25,7 @@ export const CallInsights: React.FC = () => {
   const { user } = useAuth();
   const [history, setHistory] = useState<CallSession[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -36,9 +37,16 @@ export const CallInsights: React.FC = () => {
 
   const loadHistory = async () => {
     if (!user) return;
-    const calls = await callService.getCallHistory(user.uid);
-    setHistory(calls);
-    setLoading(false);
+    setLoadError(null);
+    try {
+      const calls = await callService.getCallHistory(user.uid);
+      setHistory(calls);
+    } catch (error) {
+      console.error('Failed to load call history.', error);
+      setLoadError('Call history could not be loaded. Check your connection and try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const stats = useMemo(() => {
@@ -73,6 +81,7 @@ export const CallInsights: React.FC = () => {
     return {
       totalCount,
       totalMinutes: totalMins,
+      videoCalls,
       videoRatio: totalCount > 0 ? Math.round((videoCalls / totalCount) * 100) : 0,
       uniqueContacts: participants.size,
       avgDuration,
@@ -112,6 +121,16 @@ export const CallInsights: React.FC = () => {
     });
   }, [history, activeFilter]);
 
+  const searchedHistory = useMemo(() => {
+    const search = searchQuery.trim().toLowerCase();
+    if (!search) return filteredHistory;
+
+    return filteredHistory.filter((call) =>
+      [call.callId, call.hostId, call.type, call.status, ...call.participants]
+        .some((value) => value.toLowerCase().includes(search))
+    );
+  }, [filteredHistory, searchQuery]);
+
   if (loading) {
     return (
       <div className="flex-1 bg-white flex items-center justify-center">
@@ -140,7 +159,7 @@ export const CallInsights: React.FC = () => {
               <h1 className="text-4xl font-black text-[#111b21] tracking-tight leading-none">
                 Call <span className="text-emerald-500">Insights</span>
               </h1>
-              <p className="text-gray-400 font-medium text-sm">Real-time performance metrics for your Chatty AI communications</p>
+              <p className="text-gray-400 font-medium text-sm">A summary of your call history</p>
            </motion.div>
            
            <div className="flex items-center space-x-3 bg-zinc-50 p-1.5 rounded-2xl border border-black/5">
@@ -167,7 +186,6 @@ export const CallInsights: React.FC = () => {
              label="Network Volume" 
              value={stats.totalCount} 
              icon={Activity} 
-             trend="+12%" 
              delay={0.1}
              color="emerald"
            />
@@ -175,7 +193,6 @@ export const CallInsights: React.FC = () => {
              label="Airtime Minutes" 
              value={stats.totalMinutes} 
              icon={Clock} 
-             trend={`${stats.avgDuration}m avg`} 
              delay={0.2}
              color="blue"
            />
@@ -183,7 +200,6 @@ export const CallInsights: React.FC = () => {
              label="Visual Engagement" 
              value={`${stats.videoRatio}%`} 
              icon={Video} 
-             trend="Strong" 
              delay={0.3}
              color="purple"
            />
@@ -191,7 +207,6 @@ export const CallInsights: React.FC = () => {
              label="Active Nodes" 
              value={stats.uniqueContacts} 
              icon={Users2} 
-             trend="Growing" 
              delay={0.4}
              color="amber"
            />
@@ -295,9 +310,9 @@ export const CallInsights: React.FC = () => {
                        <span className="h-2 w-2 bg-emerald-500 rounded-full animate-ping" />
                     </div>
                     <div className="space-y-4">
-                       <MetricRow label="Avg Reliability" value="99.9%" />
-                       <MetricRow label="Data Usage" value="1.2 GB" />
-                       <MetricRow label="Encryption" value="E2EE" />
+                       <MetricRow label="Calls in history" value={`${stats.totalCount}`} />
+                       <MetricRow label="Video calls" value={`${stats.videoCalls}`} />
+                       <MetricRow label="Unique contacts" value={`${stats.uniqueContacts}`} />
                     </div>
                  </div>
 
@@ -326,14 +341,11 @@ export const CallInsights: React.FC = () => {
                     <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                     <input 
                       type="text" 
-                      placeholder="Filter ledger..."
+                      placeholder="Search calls by ID, participant, type, or status"
                       className="pl-12 pr-6 py-3 bg-zinc-50 rounded-2xl text-[11px] font-black uppercase tracking-widest outline-none ring-1 ring-black/5 focus:ring-emerald-500/20 focus:bg-white transition-all w-full md:w-64"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                     />
-                 </div>
-                 <div className="h-10 w-10 rounded-xl bg-zinc-50 border border-black/5 flex items-center justify-center cursor-pointer hover:bg-zinc-100 transition-colors">
-                    <Filter className="h-4 w-4 text-gray-400" />
                  </div>
               </div>
            </div>
@@ -351,16 +363,14 @@ export const CallInsights: React.FC = () => {
                 </thead>
                 <tbody>
                    <AnimatePresence mode="popLayout">
-                     {filteredHistory
-                       .filter(call => searchQuery ? call.status.includes(searchQuery.toLowerCase()) : true)
-                       .map((call, i) => (
+                     {searchedHistory.map((call, i) => (
                          <CallRow key={call.callId} call={call} currentUserId={user?.uid || ''} index={i} />
                        ))
                      }
                    </AnimatePresence>
                 </tbody>
              </table>
-             {filteredHistory.length === 0 && (
+             {searchedHistory.length === 0 && (
                <div className="py-24 flex flex-col items-center justify-center text-gray-300">
                   <div className="relative mb-6">
                     <Activity className="h-16 w-16 opacity-5" />
@@ -372,36 +382,14 @@ export const CallInsights: React.FC = () => {
            </div>
         </motion.div>
 
-        {/* AI Transcription Teaser */}
-        <motion.div 
-          whileHover={{ scale: 1.01 }}
-          className="bg-emerald-500 rounded-[48px] p-12 text-white relative overflow-hidden cursor-pointer group shadow-2xl shadow-emerald-500/20"
-        >
-           <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-8">
-              <div className="max-w-xl">
-                 <div className="flex items-center space-x-2 text-emerald-100 mb-6">
-                    <BrainCircuit className="h-8 w-8" />
-                    <span className="text-xs font-black uppercase tracking-[0.3em]">AI Synthesis Pipeline</span>
-                 </div>
-                 <h2 className="text-4xl font-black mb-4 tracking-tight leading-tight">
-                    Turn your conversations into <span className="text-emerald-900/50">searchable assets</span>
-                 </h2>
-                 <p className="text-emerald-50 text-base font-medium leading-relaxed opacity-80">
-                   Chatty AI's neural transcribers generate structured summaries, action items, and topic maps for every call.
-                 </p>
-              </div>
-              <div className="flex-shrink-0">
-                 <button className="bg-white text-emerald-600 px-10 py-5 rounded-[24px] font-black text-sm hover:translate-x-2 transition-transform shadow-xl flex items-center group">
-                    UPGRADE SUBSCRIPTION
-                    <ChevronRight className="ml-2 h-5 w-5 transition-transform group-hover:translate-x-1" />
-                 </button>
-              </div>
-           </div>
-           
-           {/* Animated blobs */}
-           <div className="absolute top-0 right-0 w-96 h-96 bg-white/20 rounded-full blur-[120px] -mr-48 -mt-48 group-hover:scale-110 transition-transform duration-700" />
-           <div className="absolute bottom-0 left-0 w-64 h-64 bg-emerald-900/20 rounded-full blur-[80px] -ml-32 -mb-32" />
-        </motion.div>
+        {loadError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+            <p>{loadError}</p>
+            <button type="button" className="mt-2 font-semibold underline" onClick={() => void loadHistory()}>
+              Try again
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -411,10 +399,9 @@ const StatCard: React.FC<{
   label: string, 
   value: any, 
   icon: any, 
-  trend: string, 
   delay: number,
   color: 'emerald' | 'blue' | 'purple' | 'amber'
-}> = ({ label, value, icon: Icon, trend, delay, color }) => {
+}> = ({ label, value, icon: Icon, delay, color }) => {
   const themes = {
     emerald: { bg: 'bg-emerald-50 text-emerald-500', shadow: 'shadow-emerald-500/10', text: 'text-emerald-500' },
     blue: { bg: 'bg-blue-50 text-blue-500', shadow: 'shadow-blue-500/10', text: 'text-blue-500' },
@@ -435,10 +422,6 @@ const StatCard: React.FC<{
       <div className="flex items-center justify-between">
         <div className={cn("h-12 w-12 rounded-2xl flex items-center justify-center", themes[color].bg)}>
            <Icon className="h-6 w-6" />
-        </div>
-        <div className="px-3 py-1 bg-zinc-50 rounded-full flex items-center space-x-1">
-           <ArrowUpRight className={cn("h-3 w-3", themes[color].text)} />
-           <span className="text-[10px] font-black text-gray-500">{trend}</span>
         </div>
       </div>
       <div>
@@ -479,10 +462,6 @@ const MostContacted: React.FC<{ userId: string }> = ({ userId }) => {
              <p className="text-xs text-zinc-500 font-medium">Favorite Collab Node</p>
           </div>
        </div>
-       <button className="w-full py-4 bg-white/5 hover:bg-white/10 rounded-2xl text-[10px] font-black uppercase tracking-widest transition-colors flex items-center justify-center space-x-2">
-          <span>View Session Logs</span>
-          <ArrowRight className="h-3 w-3" />
-       </button>
     </div>
   );
 };
@@ -499,7 +478,9 @@ const CallRow: React.FC<{ call: CallSession, currentUserId: string, index: numbe
     fetchPartner();
   }, [partnerId, currentUserId]);
 
-  const durationStr = call.duration ? `${Math.floor(call.duration/60)}m ${call.duration%60}s` : 'Ringing';
+  const durationStr = call.duration
+    ? `${Math.floor(call.duration / 60)}m ${call.duration % 60}s`
+    : call.status === 'ringing' ? 'Ringing' : 'Not recorded';
   const isIncoming = call.hostId !== currentUserId;
 
   return (

@@ -1,6 +1,6 @@
 {
-  "name": "Chatty AI",
-  "description": "A premium AI-powered messenger with smart replies, chat summarization, message threading, reactions, and productivity task conversion.",
+  "name": "ChatFlow",
+  "description": "A real-time messenger with secure conversations, calls, and optional AI writing tools.",
   "requestFramePermissions": [
     "camera",
     "microphone"
