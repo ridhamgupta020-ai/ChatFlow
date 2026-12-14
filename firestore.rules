@@ -21,11 +21,55 @@ service cloud.firestore {
         id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    match /public_profiles/{userId} {
+      function isValidPublicProfile(data) {
+        return data.keys().hasOnly([
+            'uid', 'displayName', 'photoURL', 'lastSeen', 'isOnline',
+            'username', 'bio', 'bannerURL', 'statusMessage', 'statusEmoji',
+            'availability', 'socialLinks', 'interests', 'privacySettings'
+          ]) &&
+          data.uid == userId &&
+          data.displayName is string && data.displayName.size() <= 100 &&
+          data.photoURL is string && data.photoURL.size() <= 2048 &&
+          data.lastSeen is timestamp &&
+          data.isOnline is bool &&
+          data.get('username', '') is string &&
+          data.get('username', '').size() <= 50 &&
+          (data.get('username', '') == '' ||
+            data.get('username', '').matches('^[a-z0-9_]{3,30}$')) &&
+          data.get('bio', '') is string && data.get('bio', '').size() <= 1000 &&
+          data.get('bannerURL', '') is string &&
+          data.get('bannerURL', '').size() <= 2048 &&
+          data.get('statusMessage', '') is string &&
+          data.get('statusMessage', '').size() <= 500 &&
+          data.get('statusEmoji', '') is string &&
+          data.get('statusEmoji', '').size() <= 10 &&
+          data.get('availability', 'online') in ['online', 'busy', 'away', 'offline'] &&
+          data.get('interests', []) is list &&
+          data.get('socialLinks', {}) is map &&
+          data.get('privacySettings', {}) is map;
+      }
+
+      allow get, list: if isSignedIn();
+      allow create, update: if isOwner(userId) &&
+        isValidPublicProfile(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
     function isChatParticipant(chatId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/chats/$(chatId)) &&
         request.auth.uid in
           get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+
+    function acceptsDirectMessages(data) {
+      let recipientId = data.participants[0] == request.auth.uid
+        ? data.participants[1]
+        : data.participants[0];
+      let profilePath = /databases/$(database)/documents/public_profiles/$(recipientId);
+      return exists(profilePath) &&
+        get(profilePath).data.get('privacySettings', {}).get('allowDirectMessages', true) == true;
     }
 
     match /users/{userId} {
@@ -58,7 +102,8 @@ service cloud.firestore {
           data.get('privacySettings', {}) is map;
       }
 
-      allow get, list: if isSignedIn() && isValidId(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
       allow create: if isOwner(userId) &&
         request.resource.data.keys().hasAll([
           'uid', 'displayName', 'isOnline', 'lastSeen'
@@ -147,14 +192,26 @@ service cloud.firestore {
           data.get('status', 'sent') == 'sent';
       }
 
+      function validLastMessageStatusUpdate(data) {
+        return data is map &&
+          data.diff(resource.data.lastMessage).affectedKeys().hasOnly(['status']) &&
+          resource.data.lastMessage.senderId != request.auth.uid &&
+          resource.data.lastMessage.status in ['sent', 'delivered'] &&
+          data.status in ['delivered', 'read'] &&
+          (data.status != 'delivered' || resource.data.lastMessage.status == 'sent');
+      }
+
       allow get, list: if isParticipant();
       allow create: if isSignedIn() &&
         request.resource.data.keys().hasAll([
           'chatId', 'participants', 'type', 'createdAt'
         ]) &&
-        request.resource.data.chatId == '' &&
+        (request.resource.data.chatId == '' ||
+          request.resource.data.chatId == chatId) &&
         request.resource.data.createdAt == request.time &&
         validChat(request.resource.data) &&
+        (request.resource.data.type != 'one-to-one' ||
+          acceptsDirectMessages(request.resource.data)) &&
         (request.resource.data.type != 'group' ||
           request.resource.data.get('admins', []) == [request.auth.uid]);
       allow update: if isParticipant() &&
@@ -168,7 +225,10 @@ service cloud.firestore {
             resource.data.chatId == '' &&
             request.resource.data.chatId == chatId) ||
           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage']) &&
-            validLastMessage(request.resource.data.lastMessage)) ||
+            (
+              validLastMessage(request.resource.data.lastMessage) ||
+              validLastMessageStatusUpdate(request.resource.data.lastMessage)
+            )) ||
           (isGroupAdmin() &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photoURL']) &&
             request.resource.data.get('name', '').size() <= 100 &&
@@ -188,7 +248,8 @@ service cloud.firestore {
           return data.keys().hasOnly([
               'messageId', 'chatId', 'senderId', 'text', 'type', 'timestamp',
               'status', 'mediaUrl', 'replyTo', 'reactions', 'isPinned',
-              'isEdited', 'isDeleted', 'audioDuration', 'metadata', 'updatedAt'
+              'reactionsByUser', 'isEdited', 'isDeleted', 'audioDuration',
+              'metadata', 'updatedAt'
             ]) &&
             data.messageId == messageId &&
             data.chatId == chatId &&
@@ -216,7 +277,9 @@ service cloud.firestore {
           (
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
               resource.data.senderId != request.auth.uid &&
-              request.resource.data.status == 'read') ||
+              resource.data.status in ['sent', 'delivered'] &&
+              request.resource.data.status in ['delivered', 'read'] &&
+              (request.resource.data.status != 'delivered' || resource.data.status == 'sent')) ||
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['messageId']) &&
               resource.data.messageId == '' &&
               request.resource.data.messageId == messageId) ||
@@ -233,6 +296,25 @@ service cloud.firestore {
               request.resource.data.text == 'This message was deleted' &&
               request.resource.data.isDeleted == true &&
               request.resource.data.type == 'text') ||
+            (request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['reactionsByUser']) &&
+              request.resource.data.reactionsByUser is map &&
+              request.resource.data.reactionsByUser
+                .diff(resource.data.get('reactionsByUser', {}))
+                .affectedKeys().hasOnly([request.auth.uid]) &&
+              (
+                request.resource.data.reactionsByUser.get(request.auth.uid, null) == null ||
+                (
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}) is map &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).keys()
+                    .hasOnly(['emoji', 'userId', 'timestamp']) &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('userId', '') ==
+                    request.auth.uid &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('emoji', '') is string &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('emoji', '').size() <= 16 &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('timestamp', null) == request.time
+                )
+              )) ||
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned']) &&
               request.resource.data.isPinned is bool) ||
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']) &&

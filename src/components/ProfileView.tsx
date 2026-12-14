@@ -4,7 +4,7 @@ import { Info, Clock, ShieldCheck, Mail, Pencil, Camera, X, Globe, Github, Twitt
 import { cn, formatLastSeen } from '../lib/utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
-import { deleteField, doc, updateDoc, onSnapshot, runTransaction, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { deleteField, doc, updateDoc, onSnapshot, runTransaction, getDoc, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { db, storage } from '../lib/firebase';
 import { handleFirestoreError, OperationType } from '../lib/errorHandler';
@@ -36,7 +36,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ userId, onClose, isCur
   const bannerInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'users', userId), (docSnap) => {
+    const profileCollection = isCurrentUser ? 'users' : 'public_profiles';
+    const unsub = onSnapshot(doc(db, profileCollection, userId), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data() as User;
         setProfileUser(data);
@@ -45,11 +46,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ userId, onClose, isCur
         }
       }
     }, (error) => {
-      handleFirestoreError(error, OperationType.GET, `users/${userId}`);
+      handleFirestoreError(error, OperationType.GET, `${profileCollection}/${userId}`);
     });
 
     return () => unsub();
-  }, [userId, isEditing]);
+  }, [userId, isCurrentUser, isEditing]);
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, type: 'avatar' | 'banner') => {
     const file = e.target.files?.[0];
@@ -73,9 +74,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ userId, onClose, isCur
       async () => {
         const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
         try {
-          await updateDoc(doc(db, 'users', userId), {
-            [type === 'avatar' ? 'photoURL' : 'bannerURL']: downloadURL
-          });
+          const field = type === 'avatar' ? 'photoURL' : 'bannerURL';
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'users', userId), { [field]: downloadURL });
+          batch.update(doc(db, 'public_profiles', userId), { [field]: downloadURL });
+          await batch.commit();
         } catch (err) {
           handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
         }
@@ -119,6 +122,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ userId, onClose, isCur
           displayName: editData.displayName || profileUser.displayName,
           username: newUsername || deleteField()
         });
+        transaction.set(doc(db, 'public_profiles', userId), {
+          uid: userId,
+          displayName: editData.displayName || profileUser.displayName,
+          photoURL: editData.photoURL || profileUser.photoURL || '',
+          lastSeen: profileUser.lastSeen,
+          isOnline: profileUser.isOnline,
+          username: newUsername || deleteField(),
+          bio: editData.bio || '',
+          bannerURL: editData.bannerURL || '',
+          statusMessage: editData.statusMessage || '',
+          statusEmoji: editData.statusEmoji || '',
+          availability: editData.availability || 'online',
+          socialLinks: editData.socialLinks || {},
+          interests: editData.interests || [],
+          privacySettings: editData.privacySettings || {},
+        }, { merge: true });
       });
 
       setIsEditing(false);

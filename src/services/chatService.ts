@@ -12,15 +12,22 @@ import {
   getDocs,
   getDocFromServer,
   limit,
+  runTransaction,
   writeBatch
 } from 'firebase/firestore';
 import { deleteObject, ref, uploadBytesResumable } from 'firebase/storage';
 import { db, storage } from '../lib/firebase';
-import { Message } from '../types';
+import { Message, Reaction } from '../types';
+
+function encodeDirectChatParticipant(uid: string): string {
+  return Array.from(new TextEncoder().encode(uid), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 
 export const chatService = {
   // ... existing methods ...
   async getOrCreateChat(userA: string, userB: string): Promise<string> {
+    if (userA === userB) throw new Error('You cannot start a conversation with yourself.');
+
     const participants = [userA, userB].sort();
     const chatsRef = collection(db, 'chats');
     const q = query(
@@ -35,23 +42,45 @@ export const chatService = {
       return snapshot.docs[0].id;
     }
 
+    const recipientProfile = await getDocFromServer(doc(db, 'public_profiles', userB));
+    if (recipientProfile.data()?.privacySettings?.allowDirectMessages === false) {
+      throw new Error('This person is not accepting new direct messages.');
+    }
+
     // Create new chat
-    const newChatRef = await addDoc(chatsRef, {
-      chatId: '', // placeholder
-      participants,
-      type: 'one-to-one',
-      unreadCount: {},
-      createdAt: serverTimestamp(),
+    const chatId = `direct_${participants.map(encodeDirectChatParticipant).join('_')}`;
+    const chatRef = doc(db, 'chats', chatId);
+
+    return runTransaction(db, async (transaction) => {
+      const existingChat = await transaction.get(chatRef);
+      if (existingChat.exists()) {
+        const existingParticipants = existingChat.data().participants;
+        if (
+          !Array.isArray(existingParticipants) ||
+          existingParticipants.length !== participants.length ||
+          existingParticipants.some((participant: string, index: number) => participant !== participants[index])
+        ) {
+          throw new Error('A conversation ID conflict was detected. Please try again.');
+        }
+        return chatRef.id;
+      }
+
+      transaction.set(chatRef, {
+        chatId: chatRef.id,
+        participants,
+        type: 'one-to-one',
+        unreadCount: {},
+        createdAt: serverTimestamp(),
+      });
+
+      return chatRef.id;
     });
-    
-    await updateDoc(newChatRef, { chatId: newChatRef.id });
-    return newChatRef.id;
   },
 
   async createGroup(name: string, participants: string[]): Promise<string> {
-    const chatsRef = collection(db, 'chats');
-    const newChatRef = await addDoc(chatsRef, {
-      chatId: '',
+    const newChatRef = doc(collection(db, 'chats'));
+    await setDoc(newChatRef, {
+      chatId: newChatRef.id,
       participants,
       admins: [participants[participants.length - 1]], // The creator is most likely the last added in current logic
       type: 'group',
@@ -61,7 +90,6 @@ export const chatService = {
       photoURL: `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=00a884&color=fff`,
     });
 
-    await updateDoc(newChatRef, { chatId: newChatRef.id });
     return newChatRef.id;
   },
 
@@ -240,38 +268,60 @@ export const chatService = {
     }, { merge: true });
   },
 
-  async markAsRead(chatId: string, messageId: string, isLastMessage: boolean) {
+  async markAsDelivered(chatId: string, messageId: string, isLastMessage: boolean) {
     const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
-    await updateDoc(messageRef, { status: 'read' });
+    const batch = writeBatch(db);
+    batch.update(messageRef, { status: 'delivered' });
 
     if (isLastMessage) {
       const chatRef = doc(db, 'chats', chatId);
-      await updateDoc(chatRef, {
-        'lastMessage.status': 'read'
-      });
+      batch.update(chatRef, { 'lastMessage.status': 'delivered' });
     }
+
+    await batch.commit();
+  },
+
+  async markAsRead(chatId: string, messageId: string, isLastMessage: boolean) {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'chats', chatId, 'messages', messageId), { status: 'read' });
+
+    if (isLastMessage) {
+      batch.update(doc(db, 'chats', chatId), { 'lastMessage.status': 'read' });
+    }
+
+    await batch.commit();
   },
 
   async addReaction(chatId: string, messageId: string, userId: string, emoji: string) {
-    const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
-    const messageDoc = await getDocFromServer(messageRef);
-    const data = messageDoc.data();
-    
-    let reactions: any[] = data?.reactions || [];
-    // Remove existing reaction from this user if it's the same emoji (toggle off) or different (update)
-    const existingIndex = reactions.findIndex(r => r.userId === userId);
-    
-    if (existingIndex > -1) {
-      if (reactions[existingIndex].emoji === emoji) {
-        reactions.splice(existingIndex, 1);
-      } else {
-        reactions[existingIndex] = { emoji, userId, timestamp: new Date() };
-      }
-    } else {
-      reactions.push({ emoji, userId, timestamp: new Date() });
+    if (!emoji.trim() || emoji.length > 16) {
+      throw new Error('Reaction must be a non-empty emoji of at most 16 characters.');
     }
-    
-    await updateDoc(messageRef, { reactions });
+
+    const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
+    await runTransaction(db, async (transaction) => {
+      const message = await transaction.get(messageRef);
+      if (!message.exists()) throw new Error('This message no longer exists.');
+
+      const data = message.data();
+      const reactionsByUser = data.reactionsByUser || {};
+      const hasCurrentReaction = Object.hasOwn(reactionsByUser, userId);
+      const legacyReaction = Array.isArray(data.reactions)
+        ? data.reactions.find((reaction) => reaction.userId === userId)
+        : undefined;
+      const existingReaction: Reaction | null = hasCurrentReaction
+        ? reactionsByUser[userId]
+        : legacyReaction || null;
+      const nextReaction: Reaction | null = existingReaction?.emoji === emoji
+        ? null
+        : { emoji, userId, timestamp: serverTimestamp() };
+
+      transaction.update(messageRef, {
+        reactionsByUser: {
+          ...reactionsByUser,
+          [userId]: nextReaction,
+        },
+      });
+    });
   },
 
   async togglePinMessage(chatId: string, messageId: string, isPinned: boolean) {

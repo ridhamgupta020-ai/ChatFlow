@@ -2,6 +2,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { initializeApp } from 'firebase-admin/app';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { logger } from 'firebase-functions';
 
@@ -10,6 +11,89 @@ const app = initializeApp();
 const geminiApiKey = defineSecret('GEMINI_API_KEY');
 const database = getFirestore(app, 'ai-studio-e316c560-bff4-411c-9095-0c6d6acbe77f');
 const maxTextLength = 4000;
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item): item is string => typeof item === 'string');
+}
+
+export const updateUnreadCounts = onDocumentCreated(
+  {
+    document: 'chats/{chatId}/messages/{messageId}',
+    database: 'ai-studio-e316c560-bff4-411c-9095-0c6d6acbe77f',
+    region: 'us-central1',
+  },
+  async (event) => {
+    const messageRef = event.data?.ref;
+    if (!messageRef) return;
+
+    const chatRef = database.doc(`chats/${event.params.chatId}`);
+    await database.runTransaction(async (transaction) => {
+      const [messageSnapshot, chatSnapshot] = await Promise.all([
+        transaction.get(messageRef),
+        transaction.get(chatRef),
+      ]);
+      if (!messageSnapshot.exists || messageSnapshot.get('unreadCounted') === true) return;
+
+      if (!chatSnapshot.exists) {
+        logger.error('Cannot update unread counts because the message chat does not exist.', {
+          chatId: event.params.chatId,
+          messageId: event.params.messageId,
+        });
+        return;
+      }
+
+      const participants: unknown = chatSnapshot.get('participants');
+      const senderId: unknown = messageSnapshot.get('senderId');
+      if (
+        !isStringArray(participants) ||
+        participants.length < 2 ||
+        participants.length > 100 ||
+        new Set(participants).size !== participants.length ||
+        typeof senderId !== 'string' ||
+        !participants.includes(senderId)
+      ) {
+        logger.error('Cannot update unread counts for a malformed chat message.', {
+          chatId: event.params.chatId,
+          messageId: event.params.messageId,
+        });
+        return;
+      }
+
+      const storedUnreadCount: unknown = chatSnapshot.get('unreadCount');
+      if (
+        storedUnreadCount !== undefined &&
+        (typeof storedUnreadCount !== 'object' || storedUnreadCount === null || Array.isArray(storedUnreadCount))
+      ) {
+        logger.error('Cannot update unread counts because the chat count data is malformed.', {
+          chatId: event.params.chatId,
+        });
+        return;
+      }
+      const unreadCount = (storedUnreadCount ?? {}) as Record<string, unknown>;
+      for (const participantId of participants) {
+        if (participantId === senderId) continue;
+
+        const currentCount = unreadCount[participantId] ?? 0;
+        if (
+          typeof currentCount !== 'number' ||
+          !Number.isSafeInteger(currentCount) ||
+          currentCount < 0 ||
+          currentCount >= Number.MAX_SAFE_INTEGER
+        ) {
+          logger.error('Cannot update unread counts because a participant count is malformed.', {
+            chatId: event.params.chatId,
+            participantId,
+          });
+          return;
+        }
+        unreadCount[participantId] = currentCount + 1;
+      }
+
+      transaction.update(chatRef, { unreadCount });
+      transaction.update(messageRef, { unreadCounted: true });
+    });
+  },
+);
 
 type AiOperation =
   | 'summarizeChat'

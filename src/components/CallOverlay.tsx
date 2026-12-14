@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Mic, MicOff, Video, VideoOff, PhoneOff, Phone, 
-  Maximize2, Minimize2, Users, LayoutGrid, 
-  Settings, MessageSquare, Hand, Sparkles, Loader2
+  Users, LayoutGrid,
+  Loader2
 } from 'lucide-react';
 import { CallSession, CallType, WebRTCSignaling } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -25,14 +25,20 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(session.type === 'audio');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [isConnecting, setIsConnecting] = useState(true);
-  const [activeSpeaker, setActiveSpeaker] = useState<string | null>(null);
-  const [isRecording, setIsRecording] = useState(false);
   
   const peerConnections = useRef<Map<string, RTCPeerConnection>>(new Map());
   const makingOffer = useRef<Map<string, boolean>>(new Map());
   const ignoreOffer = useRef<Map<string, boolean>>(new Map());
   const localVideoRef = useRef<HTMLVideoElement>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const isCallMountedRef = useRef(false);
+  const unsubscribeSignalsRef = useRef<(() => void) | null>(null);
+  const unsubscribeStatusRef = useRef<(() => void) | null>(null);
+
+  const attachLocalStream = (stream: MediaStream) => {
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+  };
   
   // WebRTC Configuration
   const rtcConfig = {
@@ -49,8 +55,10 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
   const controlsTimeout = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    startLocalStream();
+    isCallMountedRef.current = true;
+    void startLocalStream();
     return () => {
+      isCallMountedRef.current = false;
       stopAllMedia();
     };
   }, []);
@@ -83,7 +91,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
         video: session.type === 'video',
         audio: true
       });
-      setLocalStream(stream);
+      if (!isCallMountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      attachLocalStream(stream);
       
       // Initialize calls to other participants
       session.participants.forEach(participantId => {
@@ -99,30 +111,29 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
 
       // Listen for incoming signals
       if (user) {
-        const unsubSignals = callService.listenForSignals(session.callId, user.uid, (signal) => {
+        unsubscribeSignalsRef.current = callService.listenForSignals(session.callId, user.uid, (signal) => {
           handleIncomingSignal(signal, stream);
         });
 
         // Listen for call status changes
-        const unsubStatus = onSnapshot(doc(db, 'calls', session.callId), (snapshot) => {
+        unsubscribeStatusRef.current = onSnapshot(doc(db, 'calls', session.callId), (snapshot) => {
           const data = snapshot.data();
           if (data && (data.status === 'ended' || data.status === 'rejected')) {
             onEnd();
           }
         });
-
-        return () => {
-          unsubSignals();
-          unsubStatus();
-        };
       }
     } catch (err) {
       console.error("Media access error:", err);
       // Fallback to audio-only if video fails
-      if (session.type === 'video') {
+      if (session.type === 'video' && isCallMountedRef.current) {
          try {
            const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-           setLocalStream(audioStream);
+           if (!isCallMountedRef.current) {
+             audioStream.getTracks().forEach((track) => track.stop());
+             return;
+           }
+           attachLocalStream(audioStream);
            setIsVideoOff(true);
          } catch (e) {
            alert("Could not access microphone or camera.");
@@ -132,7 +143,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
   };
 
   const stopAllMedia = () => {
-    localStream?.getTracks().forEach(track => track.stop());
+    unsubscribeSignalsRef.current?.();
+    unsubscribeSignalsRef.current = null;
+    unsubscribeStatusRef.current?.();
+    unsubscribeStatusRef.current = null;
+    localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    localStreamRef.current = null;
     peerConnections.current.forEach(pc => pc.close());
     peerConnections.current.clear();
   };
@@ -160,6 +176,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
     });
 
     pc.onnegotiationneeded = async () => {
+      if (!isCallMountedRef.current) return;
       try {
         console.log("Negotiation needed for:", targetUserId, "State:", pc.signalingState);
         makingOffer.current.set(targetUserId, true);
@@ -176,12 +193,13 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
     };
 
     pc.onicecandidate = (event) => {
-      if (event.candidate && user) {
+      if (event.candidate && user && isCallMountedRef.current) {
         callService.addSignal(session.callId, user.uid, targetUserId, 'candidate', event.candidate);
       }
     };
 
     pc.ontrack = (event) => {
+      if (!isCallMountedRef.current) return;
       console.log("Received remote track from:", targetUserId, event.track.kind);
       // Use existing stream or create new one from track
       const incomingStream = event.streams[0] || new MediaStream([event.track]);
@@ -201,7 +219,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
           return next;
         }
       });
-      setIsConnecting(false);
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -238,6 +255,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
   };
 
   const handleIncomingSignal = async (signal: WebRTCSignaling, stream: MediaStream) => {
+    if (!isCallMountedRef.current) return;
     const pc = createOrGetPeerConnection(signal.from, stream);
     
     try {
@@ -307,7 +325,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
         });
         
         setIsVideoOff(false);
-        setLocalStream(new MediaStream(localStream.getTracks()));
+        attachLocalStream(new MediaStream(localStream.getTracks()));
       } catch (err) {
         console.error("Could not start video:", err);
       }
@@ -351,7 +369,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
       });
 
       // Update local stream state trigger
-      setLocalStream(new MediaStream(localStream.getTracks()));
+      attachLocalStream(new MediaStream(localStream.getTracks()));
     } catch (err) {
       console.error("Failed to switch camera:", err);
     }
@@ -489,22 +507,6 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({ session, onEnd }) => {
                  color={isVideoOff ? "text-rose-500 bg-rose-500/10 border-rose-500/20" : "text-white bg-white/5 border-white/10"} 
                />
 
-               <div className="h-10 w-[1px] bg-white/10 mx-2" />
-
-               <ControlButton 
-                 onClick={() => {}} 
-                 icon={Sparkles} 
-                 label="Filter"
-                 color="text-purple-400 bg-purple-400/5 hover:bg-purple-400/10 border-purple-400/20" 
-               />
-
-               <ControlButton 
-                 onClick={() => {}} 
-                 icon={Hand} 
-                 label="Action"
-                 color="text-amber-400 bg-amber-400/5 hover:bg-amber-400/10 border-amber-400/20" 
-               />
-
                <button 
                  onClick={onEnd}
                  className="h-16 w-16 rounded-[28px] bg-rose-500 flex items-center justify-center text-white shadow-2xl shadow-rose-500/40 active:scale-90 transition-all hover:rotate-12 group/end"
@@ -528,7 +530,7 @@ const RemoteVideo: React.FC<{ stream: MediaStream, userId: string }> = ({ stream
   useEffect(() => {
     const fetchUser = async () => {
       try {
-        const userDoc = await getDoc(doc(db, 'users', userId));
+        const userDoc = await getDoc(doc(db, 'public_profiles', userId));
         if (userDoc.exists()) {
           setUserName(userDoc.data().displayName);
           setPhotoURL(userDoc.data().photoURL);

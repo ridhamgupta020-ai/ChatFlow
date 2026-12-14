@@ -79,14 +79,17 @@ npm run test:rules            # Firestore security rules tests using the emulato
 npm run build --prefix functions  # Compile Firebase Functions
 ```
 
-`npm run test:rules` starts the Firestore and Storage emulators and checks participant-only chat access and attachments, message creation, sender-only edits/deletes, upload validation, and protection against client-side membership changes. `npm run lint` and `npm run build` validate the client; `npm --prefix functions run build` validates the callable Functions code.
+`npm run test:rules` starts the Firestore and Storage emulators and checks participant-only chat access, multi-page history beyond 100 messages, private/public profile access, delivery/read updates, per-user reactions, message creation, sender-only edits/deletes, upload validation, and protection against client-side membership changes. `npm run lint` and `npm run build` validate the client; `npm --prefix functions run build` validates the Functions code.
 
 ## Data and security notes
 
 - Firestore rules restrict chats, messages, typing, whiteboard strokes, calls, and signaling data to authenticated participants. Message edits and deletions are limited to the sender.
+- Private account data is stored under `users/{uid}` and is readable only by that account. Discoverable profile fields are copied to `public_profiles/{uid}` on the user's next sign-in; user discovery and conversation UI read this public profile collection.
+- The `updateUnreadCounts` Firestore trigger increments recipients' unread counts exactly once per message. Deploy the Functions and Firestore rules with the client because the rules make the root `users` collection owner-only.
+- New one-to-one conversations respect the recipient's `allowDirectMessages` preference; existing conversations remain accessible to their participants.
 - New chat attachments are stored as Storage object paths, not public download-token URLs. The client downloads them through Firebase Storage after authentication; Storage rules check membership in the configured named Firestore database.
 - Existing messages that already contain Firebase download-token URLs remain readable for backwards compatibility. Those old URLs are bearer links; if one has been shared outside the conversation, rotate or remove that file's download token in Firebase Storage.
-- On a user's next sign-in, the client moves legacy profile email and notification tokens into that user's private subcollection and removes them from the publicly discoverable profile document. Users who have not signed in since this change still need this migration.
+- On a user's next sign-in, the client moves legacy profile email and notification tokens into that user's private subcollection, removes them from the owner-only account document, and publishes only profile fields to `public_profiles`. Existing accounts are migrated lazily and their existing records are retained.
 - AI callable requests require Firebase authentication and are limited to 10 requests per minute and 100 per day per user. Chat message writes use Firebase Security Rules for membership and schema validation; application-level per-user message rate limiting is not yet implemented.
 - User-invoked AI actions send the selected message text to Google's Gemini service for processing. Incoming messages are not automatically sent to Gemini for smart replies.
 - This app does not implement end-to-end encryption. Firebase access controls protect data in transit and at rest as provided by the configured Firebase services.
@@ -104,4 +107,4 @@ npm --prefix functions run build
 firebase deploy --only firestore:rules,storage,functions
 ```
 
-Configure the host to serve the generated `dist/` directory and rewrite application routes to `index.html`. Deploy the Firebase rules and Functions to the same project as the client configuration.
+Configure the host to serve the generated `dist/` directory and rewrite application routes to `index.html`. Deploy the Firebase rules and Functions to the same project as the client configuration. The public-profile collection and unread-count trigger require the client, rules, and Functions changes to be rolled out together.

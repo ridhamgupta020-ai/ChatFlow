@@ -1,5 +1,16 @@
-import React, { lazy, Suspense, useEffect, useState, useRef } from 'react';
-import { doc, onSnapshot, collection, query, orderBy, limit } from 'firebase/firestore';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useState, useRef } from 'react';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  startAfter,
+  type DocumentData,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { Chat, Message, User, TypingStatus } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -39,6 +50,20 @@ interface MessageItemProps {
 }
 
 const EMOJIS = ['❤️', '😂', '😮', '😢', '🔥', '👍'];
+const MESSAGE_PAGE_SIZE = 50;
+
+function mergeMessages(...groups: Message[][]): Message[] {
+  const messagesById = new Map<string, Message>();
+  groups.flat().forEach((message) => messagesById.set(message.messageId, message));
+
+  return [...messagesById.values()].sort((a, b) => {
+    const timeA = a.timestamp?.toMillis?.() ??
+      (a.timestamp instanceof Date ? a.timestamp.getTime() : 0);
+    const timeB = b.timestamp?.toMillis?.() ??
+      (b.timestamp instanceof Date ? b.timestamp.getTime() : 0);
+    return timeA - timeB || a.messageId.localeCompare(b.messageId);
+  });
+}
 
 const useMessageMediaUrl = (storedUrl?: string): { url: string | null; error: boolean } => {
   const [url, setUrl] = useState<string | null>(null);
@@ -83,6 +108,7 @@ const useMessageMediaUrl = (storedUrl?: string): { url: string | null; error: bo
 
 const MessageItem: React.FC<MessageItemProps> = ({ msg, chat, user, isLast, onReply, onTask, replyToMsg }) => {
   const [showReactions, setShowReactions] = useState(false);
+  const [reactionError, setReactionError] = useState(false);
   const { url: mediaUrl, error: mediaError } = useMessageMediaUrl(msg.mediaUrl);
   const { ref, inView } = useInView({
     triggerOnce: true,
@@ -91,13 +117,28 @@ const MessageItem: React.FC<MessageItemProps> = ({ msg, chat, user, isLast, onRe
 
   useEffect(() => {
     if (inView && msg.senderId !== user?.uid && msg.status !== 'read' && chat?.chatId) {
-      chatService.markAsRead(chat.chatId, msg.messageId, isLast);
+      void chatService.markAsRead(chat.chatId, msg.messageId, isLast).catch((error: unknown) => {
+        console.error('Failed to mark the message as read.', error);
+      });
     }
   }, [inView, msg, user, chat, isLast]);
 
+  const reactionsByUser = msg.reactionsByUser || {};
+  const reactions = [
+    ...(Array.isArray(msg.reactions)
+      ? msg.reactions.filter((reaction) => !Object.hasOwn(reactionsByUser, reaction.userId))
+      : []),
+    ...Object.values(reactionsByUser).filter((reaction): reaction is NonNullable<typeof reaction> => reaction !== null),
+  ];
+
   const handleReact = (emoji: string) => {
     if (chat?.chatId && user) {
-      chatService.addReaction(chat.chatId, msg.messageId, user.uid, emoji);
+      void chatService.addReaction(chat.chatId, msg.messageId, user.uid, emoji)
+        .then(() => setReactionError(false))
+        .catch((error: unknown) => {
+          console.error('Failed to update the message reaction.', error);
+          setReactionError(true);
+        });
       setShowReactions(false);
     }
   };
@@ -253,27 +294,32 @@ const MessageItem: React.FC<MessageItemProps> = ({ msg, chat, user, isLast, onRe
             {isMe && (
                 msg.status === 'read' 
                   ? <CheckCheck className="h-[14px] w-[14px] text-white" />
+                  : msg.status === 'delivered'
+                    ? <CheckCheck className="h-[14px] w-[14px] text-white opacity-70" />
                   : <Check className="h-[14px] w-[14px] text-white opacity-40" />
             )}
           </div>
 
           {/* Reactions Display */}
-          {msg.reactions && msg.reactions.length > 0 && (
+          {reactions.length > 0 && (
             <div className={cn(
               "absolute -bottom-4 flex -space-x-1",
               isMe ? "right-2" : "left-2"
             )}>
-              {Array.from(new Set(msg.reactions.map(r => r.emoji))).map(emoji => (
+              {Array.from(new Set(reactions.map(r => r.emoji))).map(emoji => (
                 <div key={emoji} className="bg-white rounded-full px-1.5 py-0.5 text-[12px] shadow-sm ring-1 ring-black/5 hover:scale-110 transition-transform cursor-pointer">
                   {emoji}
                 </div>
               ))}
               <div className="bg-gray-50 text-[10px] px-1 py-0.5 rounded-full ring-1 ring-black/5 ml-1 flex items-center text-[#667781] font-bold">
-                {msg.reactions.length}
+                {reactions.length}
               </div>
             </div>
           )}
         </div>
+        {reactionError && (
+          <p className="mt-1 text-xs text-rose-600" role="alert">Reaction could not be saved.</p>
+        )}
 
         {/* Action Bar (Hover only) */}
         <div className={cn(
@@ -433,9 +479,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
   const { startCall } = useCalling();
   const [chat, setChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
+  const [isLoadingMessages, setIsLoadingMessages] = useState(true);
+  const [messageHistoryError, setMessageHistoryError] = useState<string | null>(null);
   const [partner, setPartner] = useState<User | null>(null);
   const [typing, setTyping] = useState<string[]>([]);
-  const [inputValue, setInputValue] = useState('');
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [pendingFile, setPendingFile] = useState<{ file: File; url: string; type: 'image' | 'video' | 'file' } | null>(null);
@@ -446,14 +495,39 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
   const [showTasks, setShowTasks] = useState(false);
   const [showPartnerProfile, setShowPartnerProfile] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
+  const oldestMessageDocument = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const hasLoadedOlderMessagesRef = useRef(false);
+  const activeChatIdRef = useRef<string | null>(null);
+  const isNearBottomRef = useRef(true);
+  const shouldAutoScrollRef = useRef(true);
+  const pendingScrollAdjustmentRef = useRef<{ scrollTop: number; scrollHeight: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!chatId || !user) return;
 
+    activeChatIdRef.current = chatId;
+    oldestMessageDocument.current = null;
+    hasLoadedOlderMessagesRef.current = false;
+    isNearBottomRef.current = true;
+    shouldAutoScrollRef.current = true;
+    pendingScrollAdjustmentRef.current = null;
+    setChat(null);
+    setMessages([]);
+    setPartner(null);
+    setHasOlderMessages(false);
+    setIsLoadingMessages(true);
+    setMessageHistoryError(null);
+
     // Listen to chat metadata
-    const unsubChat = onSnapshot(doc(db, 'chats', chatId), (doc) => {
-      const data = doc.data() as Chat;
+    const unsubChat = onSnapshot(doc(db, 'chats', chatId), (snapshot) => {
+      if (!snapshot.exists()) {
+        setChat(null);
+        return;
+      }
+
+      const data = { ...snapshot.data(), chatId: snapshot.id } as Chat;
       setChat(data);
       if (data.unreadCount?.[user.uid] && data.unreadCount[user.uid] > 0) {
         chatService.resetUnreadCount(chatId, user.uid);
@@ -462,16 +536,39 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
       handleFirestoreError(error, OperationType.GET, `chats/${chatId}`);
     });
 
-    // Listen to messages
+    // Keep a live window on recent messages; older history is fetched on demand.
     const q = query(
       collection(db, 'chats', chatId, 'messages'),
-      orderBy('timestamp', 'asc'),
-      limit(100)
+      orderBy('timestamp', 'desc'),
+      limit(MESSAGE_PAGE_SIZE)
     );
     const unsubMessages = onSnapshot(q, (snapshot) => {
-      setMessages(snapshot.docs.map(d => ({ ...d.data(), messageId: d.id } as Message)));
+      const latestMessages = snapshot.docs
+        .map((messageDoc) => ({ ...messageDoc.data(), messageId: messageDoc.id } as Message))
+        .reverse();
+
+      if (!hasLoadedOlderMessagesRef.current) {
+        oldestMessageDocument.current = snapshot.docs.at(-1) ?? null;
+        setHasOlderMessages(snapshot.docs.length === MESSAGE_PAGE_SIZE);
+      }
+
+      snapshot.docs.forEach((messageDoc, index) => {
+        const message = messageDoc.data();
+        if (message.senderId !== user.uid && message.status === 'sent') {
+          void chatService.markAsDelivered(chatId, messageDoc.id, index === 0)
+            .catch((error: unknown) => {
+              console.error('Failed to mark the message as delivered.', error);
+            });
+        }
+      });
+
+      shouldAutoScrollRef.current = isNearBottomRef.current;
+      setMessages((current) => mergeMessages(current, latestMessages));
+      setIsLoadingMessages(false);
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, `chats/${chatId}/messages`);
+      console.error(`Failed to load messages for chats/${chatId}.`, error);
+      setIsLoadingMessages(false);
+      setMessageHistoryError('Messages could not be loaded. Check your connection and try again.');
     });
 
     // Listen to typing status
@@ -488,6 +585,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
     });
 
     return () => {
+      if (activeChatIdRef.current === chatId) activeChatIdRef.current = null;
       unsubChat();
       unsubMessages();
       unsubTyping();
@@ -495,28 +593,92 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
   }, [chatId, user]);
 
   useEffect(() => {
-    if (chat && user) {
-      const pId = chat.participants.find(id => id !== user.uid);
-      if (pId) {
-        onSnapshot(doc(db, 'users', pId), (doc) => {
-          setPartner(doc.data() as User);
-        });
-      }
-    }
+    if (!chat || !user) return;
+    const partnerId = chat.participants.find((id) => id !== user.uid);
+    if (!partnerId) return;
+
+    const unsubscribe = onSnapshot(doc(db, 'public_profiles', partnerId), (snapshot) => {
+      setPartner(snapshot.exists() ? snapshot.data() as User : null);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, `public_profiles/${partnerId}`);
+    });
+
+    return unsubscribe;
   }, [chat, user]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+  useLayoutEffect(() => {
+    const container = messagesScrollRef.current;
+    if (!container) return;
+
+    const previousPosition = pendingScrollAdjustmentRef.current;
+    if (previousPosition) {
+      container.scrollTop = previousPosition.scrollTop +
+        container.scrollHeight - previousPosition.scrollHeight;
+      pendingScrollAdjustmentRef.current = null;
+      return;
+    }
+
+    if (shouldAutoScrollRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+      isNearBottomRef.current = true;
+    }
   }, [messages]);
 
-  const handleSendMessage = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!inputValue.trim() || !user) return;
-    
-    await chatService.sendMessage(chatId, user.uid, inputValue, 'text', undefined, replyingTo?.messageId);
-    setInputValue('');
-    setReplyingTo(null);
-    chatService.setTyping(chatId, user.uid, false);
+  const loadOlderMessages = async () => {
+    const cursor = oldestMessageDocument.current;
+    if (!cursor || !hasOlderMessages || isLoadingOlderMessages) return;
+
+    const container = messagesScrollRef.current;
+    if (container) {
+      pendingScrollAdjustmentRef.current = {
+        scrollTop: container.scrollTop,
+        scrollHeight: container.scrollHeight,
+      };
+    }
+    shouldAutoScrollRef.current = false;
+    setIsLoadingOlderMessages(true);
+    setMessageHistoryError(null);
+
+    try {
+      const olderPage = await getDocs(query(
+        collection(db, 'chats', chatId, 'messages'),
+        orderBy('timestamp', 'desc'),
+        startAfter(cursor),
+        limit(MESSAGE_PAGE_SIZE),
+      ));
+
+      if (activeChatIdRef.current !== chatId) return;
+
+      if (olderPage.empty) {
+        setHasOlderMessages(false);
+        pendingScrollAdjustmentRef.current = null;
+        return;
+      }
+
+      oldestMessageDocument.current = olderPage.docs.at(-1) ?? cursor;
+      hasLoadedOlderMessagesRef.current = true;
+      setHasOlderMessages(olderPage.docs.length === MESSAGE_PAGE_SIZE);
+      const olderMessages = olderPage.docs
+        .map((messageDoc) => ({ ...messageDoc.data(), messageId: messageDoc.id } as Message))
+        .reverse();
+      olderPage.docs.forEach((messageDoc) => {
+        if (messageDoc.data().senderId !== user?.uid && messageDoc.data().status === 'sent') {
+          void chatService.markAsDelivered(chatId, messageDoc.id, false)
+            .catch((error: unknown) => {
+              console.error('Failed to mark the message as delivered.', error);
+            });
+        }
+      });
+      setMessages((current) => mergeMessages(olderMessages, current));
+    } catch (error) {
+      if (activeChatIdRef.current === chatId) {
+        console.error(`Failed to load older messages for chats/${chatId}.`, error);
+        pendingScrollAdjustmentRef.current = null;
+        setMessageHistoryError('Older messages could not be loaded. Please try again.');
+      }
+    } finally {
+      if (activeChatIdRef.current === chatId) setIsLoadingOlderMessages(false);
+    }
   };
 
   const handleSummarize = async () => {
@@ -550,12 +712,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
       console.error(err);
       window.alert('Could not create the task from this message.');
     }
-  };
-
-  const handleTyping = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setInputValue(e.target.value);
-    if (!user) return;
-    chatService.setTyping(chatId, user.uid, e.target.value.length > 0);
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -741,13 +897,54 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
       </div>
 
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto px-3 py-5 md:px-6 md:py-8 bg-[#fdfdfd] relative">
+      <div
+        ref={messagesScrollRef}
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          isNearBottomRef.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight < 120;
+        }}
+        className="flex-1 overflow-y-auto px-3 py-5 md:px-6 md:py-8 bg-[#fdfdfd] relative"
+      >
         {/* Subtle Background Pattern */}
         <div className="absolute inset-0 pointer-events-none opacity-[0.02] mix-blend-multiply transition-opacity duration-1000" 
              style={{ backgroundImage: `url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M54.626 10.5H60v2H54.626l-3.5 3.5h-2l3.5-3.5H45.5v-2h7.126l-3.5-3.5h2l3.5 3.5zM10.5 45.5V60h-2V45.5l-3.5 3.5h-2l3.5-3.5V36.5h2v7.126l3.5-3.5h2l-3.5 3.5z' fill='%23000000' fill-opacity='1' fill-rule='evenodd'/%3E%3C/svg%3E")` }} 
         />
         
         <div className="flex flex-col space-y-4 max-w-5xl mx-auto relative z-10">
+          {hasOlderMessages && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => void loadOlderMessages()}
+                disabled={isLoadingOlderMessages}
+                className="rounded-full border border-[#d1d7db]/60 bg-white px-4 py-2 text-xs font-semibold text-[#54656f] shadow-sm transition-colors hover:bg-[#f5f6f6] disabled:cursor-wait disabled:opacity-60"
+              >
+                {isLoadingOlderMessages ? 'Loading older messages…' : 'Load older messages'}
+              </button>
+            </div>
+          )}
+
+          {messageHistoryError && (
+            <p className="mx-auto max-w-lg rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+              {messageHistoryError}
+            </p>
+          )}
+
+          {isLoadingMessages && messages.length === 0 && (
+            <div className="mx-auto flex w-full max-w-md flex-col gap-3 py-8" role="status" aria-label="Loading messages">
+              <div className="h-10 w-2/3 animate-pulse rounded-2xl bg-gray-200" />
+              <div className="ml-auto h-10 w-1/2 animate-pulse rounded-2xl bg-emerald-100" />
+              <div className="h-10 w-3/4 animate-pulse rounded-2xl bg-gray-200" />
+            </div>
+          )}
+
+          {!isLoadingMessages && !messageHistoryError && messages.length === 0 && (
+            <p className="py-12 text-center text-sm text-[#667781]">
+              No messages yet. Send a message to start the conversation.
+            </p>
+          )}
+
           {summary && (
             <motion.div 
               initial={{ height: 0, opacity: 0 }}
@@ -835,7 +1032,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
           if (user) {
             await chatService.sendMessage(chatId, user.uid, text, 'text', undefined, replyingTo?.messageId);
             setReplyingTo(null);
-            chatService.setTyping(chatId, user.uid, false);
           }
         }}
         onSendMedia={async (file, duration) => {
@@ -844,7 +1040,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
           }
         }}
         onTyping={(isTyping) => {
-          if (user) chatService.setTyping(chatId, user.uid, isTyping);
+          if (user) {
+            void chatService.setTyping(chatId, user.uid, isTyping).catch((error: unknown) => {
+              console.error('Failed to update typing status.', error);
+            });
+          }
         }}
         replyingTo={replyingTo ? { text: replyingTo.text || 'Media', senderName: replyingTo.senderId === user?.uid ? 'Me' : 'Partner' } : null}
         onCancelReply={() => setReplyingTo(null)}
