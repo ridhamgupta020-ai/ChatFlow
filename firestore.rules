@@ -183,6 +183,15 @@ service cloud.firestore {
           data.get('status', 'sent') == 'sent';
       }
 
+      function validLastMessageStatusUpdate(data) {
+        return data is map &&
+          data.diff(resource.data.lastMessage).affectedKeys().hasOnly(['status']) &&
+          resource.data.lastMessage.senderId != request.auth.uid &&
+          resource.data.lastMessage.status in ['sent', 'delivered'] &&
+          data.status in ['delivered', 'read'] &&
+          (data.status != 'delivered' || resource.data.lastMessage.status == 'sent');
+      }
+
       allow get, list: if isParticipant();
       allow create: if isSignedIn() &&
         request.resource.data.keys().hasAll([
@@ -205,7 +214,10 @@ service cloud.firestore {
             resource.data.chatId == '' &&
             request.resource.data.chatId == chatId) ||
           (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage']) &&
-            validLastMessage(request.resource.data.lastMessage)) ||
+            (
+              validLastMessage(request.resource.data.lastMessage) ||
+              validLastMessageStatusUpdate(request.resource.data.lastMessage)
+            )) ||
           (isGroupAdmin() &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'photoURL']) &&
             request.resource.data.get('name', '').size() <= 100 &&
@@ -225,7 +237,8 @@ service cloud.firestore {
           return data.keys().hasOnly([
               'messageId', 'chatId', 'senderId', 'text', 'type', 'timestamp',
               'status', 'mediaUrl', 'replyTo', 'reactions', 'isPinned',
-              'isEdited', 'isDeleted', 'audioDuration', 'metadata', 'updatedAt'
+              'reactionsByUser', 'isEdited', 'isDeleted', 'audioDuration',
+              'metadata', 'updatedAt'
             ]) &&
             data.messageId == messageId &&
             data.chatId == chatId &&
@@ -253,7 +266,9 @@ service cloud.firestore {
           (
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
               resource.data.senderId != request.auth.uid &&
-              request.resource.data.status == 'read') ||
+              resource.data.status in ['sent', 'delivered'] &&
+              request.resource.data.status in ['delivered', 'read'] &&
+              (request.resource.data.status != 'delivered' || resource.data.status == 'sent')) ||
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['messageId']) &&
               resource.data.messageId == '' &&
               request.resource.data.messageId == messageId) ||
@@ -270,6 +285,25 @@ service cloud.firestore {
               request.resource.data.text == 'This message was deleted' &&
               request.resource.data.isDeleted == true &&
               request.resource.data.type == 'text') ||
+            (request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['reactionsByUser']) &&
+              request.resource.data.reactionsByUser is map &&
+              request.resource.data.reactionsByUser
+                .diff(resource.data.get('reactionsByUser', {}))
+                .affectedKeys().hasOnly([request.auth.uid]) &&
+              (
+                request.resource.data.reactionsByUser.get(request.auth.uid, null) == null ||
+                (
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}) is map &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).keys()
+                    .hasOnly(['emoji', 'userId', 'timestamp']) &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('userId', '') ==
+                    request.auth.uid &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('emoji', '') is string &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('emoji', '').size() <= 16 &&
+                  request.resource.data.reactionsByUser.get(request.auth.uid, {}).get('timestamp', null) == request.time
+                )
+              )) ||
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPinned']) &&
               request.resource.data.isPinned is bool) ||
             (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions']) &&

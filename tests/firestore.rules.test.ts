@@ -182,6 +182,33 @@ test('a chat can be created with its final document ID and cannot claim another 
   }));
 });
 
+test('recipients can advance delivery and read states without sender escalation', async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`chats/${chatId}`).update({
+      lastMessage: {
+        senderId: 'alice',
+        text: 'A new message',
+        timestamp: new Date(),
+        status: 'sent',
+      },
+    });
+  });
+
+  const alice = environment.authenticatedContext('alice', { email_verified: true }).firestore();
+  const bob = environment.authenticatedContext('bob', { email_verified: true }).firestore();
+  const messagePath = `chats/${chatId}/messages/original`;
+  const chatPath = `chats/${chatId}`;
+
+  await assertFails(alice.doc(messagePath).update({ status: 'delivered' }));
+  await assertSucceeds(bob.doc(messagePath).update({ status: 'delivered' }));
+  await assertFails(alice.doc(messagePath).update({ status: 'read' }));
+  await assertSucceeds(bob.doc(messagePath).update({ status: 'read' }));
+
+  await assertSucceeds(bob.doc(chatPath).update({ 'lastMessage.status': 'delivered' }));
+  await assertSucceeds(bob.doc(chatPath).update({ 'lastMessage.status': 'read' }));
+  await assertFails(alice.doc(chatPath).update({ 'lastMessage.status': 'delivered' }));
+});
+
 test('only the message sender can edit or delete their message', async () => {
   const alice = environment.authenticatedContext('alice', { email_verified: true }).firestore();
   const bob = environment.authenticatedContext('bob', { email_verified: true }).firestore();
@@ -199,6 +226,39 @@ test('only the message sender can edit or delete their message', async () => {
   }));
   await assertFails(bob.doc(`chats/${chatId}/messages/original`).delete());
   await assertSucceeds(message.delete());
+});
+
+test('participants can only create or change their own message reactions', async () => {
+  const alice = environment.authenticatedContext('alice', { email_verified: true }).firestore();
+  const bob = environment.authenticatedContext('bob', { email_verified: true }).firestore();
+  const message = alice.doc(`chats/${chatId}/messages/original`);
+  const bobMessage = bob.doc(`chats/${chatId}/messages/original`);
+  const reaction = {
+    emoji: '👍',
+    userId: 'alice',
+    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+  };
+
+  await assertSucceeds(message.update({ reactionsByUser: { alice: reaction } }));
+  await assertFails(bobMessage.update({
+    reactionsByUser: { alice: { ...reaction, emoji: '🔥' } },
+  }));
+  const aliceReaction = (await message.get()).data()?.reactionsByUser.alice;
+  const bobReaction = {
+    emoji: '❤️',
+    userId: 'bob',
+    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+  };
+  await assertSucceeds(bobMessage.update({
+    reactionsByUser: {
+      alice: aliceReaction,
+      bob: bobReaction,
+    },
+  }));
+  const savedBobReaction = (await message.get()).data()?.reactionsByUser.bob;
+  await assertSucceeds(message.update({
+    reactionsByUser: { alice: null, bob: savedBobReaction },
+  }));
 });
 
 test(`conversation access cannot be granted by a participant's client update`, async () => {

@@ -10,14 +10,13 @@ import {
   setDoc, 
   updateDoc,
   getDocs,
-  getDocFromServer,
   limit,
   runTransaction,
   writeBatch
 } from 'firebase/firestore';
 import { deleteObject, ref, uploadBytesResumable } from 'firebase/storage';
 import { db, storage } from '../lib/firebase';
-import { Message } from '../types';
+import { Message, Reaction } from '../types';
 
 export const chatService = {
   // ... existing methods ...
@@ -247,38 +246,60 @@ export const chatService = {
     }, { merge: true });
   },
 
-  async markAsRead(chatId: string, messageId: string, isLastMessage: boolean) {
+  async markAsDelivered(chatId: string, messageId: string, isLastMessage: boolean) {
     const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
-    await updateDoc(messageRef, { status: 'read' });
+    const batch = writeBatch(db);
+    batch.update(messageRef, { status: 'delivered' });
 
     if (isLastMessage) {
       const chatRef = doc(db, 'chats', chatId);
-      await updateDoc(chatRef, {
-        'lastMessage.status': 'read'
-      });
+      batch.update(chatRef, { 'lastMessage.status': 'delivered' });
     }
+
+    await batch.commit();
+  },
+
+  async markAsRead(chatId: string, messageId: string, isLastMessage: boolean) {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'chats', chatId, 'messages', messageId), { status: 'read' });
+
+    if (isLastMessage) {
+      batch.update(doc(db, 'chats', chatId), { 'lastMessage.status': 'read' });
+    }
+
+    await batch.commit();
   },
 
   async addReaction(chatId: string, messageId: string, userId: string, emoji: string) {
-    const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
-    const messageDoc = await getDocFromServer(messageRef);
-    const data = messageDoc.data();
-    
-    let reactions: any[] = data?.reactions || [];
-    // Remove existing reaction from this user if it's the same emoji (toggle off) or different (update)
-    const existingIndex = reactions.findIndex(r => r.userId === userId);
-    
-    if (existingIndex > -1) {
-      if (reactions[existingIndex].emoji === emoji) {
-        reactions.splice(existingIndex, 1);
-      } else {
-        reactions[existingIndex] = { emoji, userId, timestamp: new Date() };
-      }
-    } else {
-      reactions.push({ emoji, userId, timestamp: new Date() });
+    if (!emoji.trim() || emoji.length > 16) {
+      throw new Error('Reaction must be a non-empty emoji of at most 16 characters.');
     }
-    
-    await updateDoc(messageRef, { reactions });
+
+    const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
+    await runTransaction(db, async (transaction) => {
+      const message = await transaction.get(messageRef);
+      if (!message.exists()) throw new Error('This message no longer exists.');
+
+      const data = message.data();
+      const reactionsByUser = data.reactionsByUser || {};
+      const hasCurrentReaction = Object.hasOwn(reactionsByUser, userId);
+      const legacyReaction = Array.isArray(data.reactions)
+        ? data.reactions.find((reaction) => reaction.userId === userId)
+        : undefined;
+      const existingReaction: Reaction | null = hasCurrentReaction
+        ? reactionsByUser[userId]
+        : legacyReaction || null;
+      const nextReaction: Reaction | null = existingReaction?.emoji === emoji
+        ? null
+        : { emoji, userId, timestamp: serverTimestamp() };
+
+      transaction.update(messageRef, {
+        reactionsByUser: {
+          ...reactionsByUser,
+          [userId]: nextReaction,
+        },
+      });
+    });
   },
 
   async togglePinMessage(chatId: string, messageId: string, isPinned: boolean) {

@@ -23,7 +23,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   replyingTo,
   onCancelReply
 }) => {
-  const [text, setText] = useState('');
+  const [draft, setDraft] = useState(() => ({
+    chatId,
+    text: localStorage.getItem(`draft_${chatId}`) || '',
+  }));
+  const text = draft.chatId === chatId
+    ? draft.text
+    : localStorage.getItem(`draft_${chatId}`) || '';
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
@@ -39,23 +45,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const discardRecordingRef = useRef(false);
   const recordingDurationRef = useRef(0);
 
-  // Load draft
   useEffect(() => {
-    const draft = localStorage.getItem(`draft_${chatId}`);
-    if (draft) setText(draft);
-  }, [chatId]);
+    if (draft.chatId !== chatId) {
+      setDraft({
+        chatId,
+        text: localStorage.getItem(`draft_${chatId}`) || '',
+      });
+    }
+  }, [chatId, draft.chatId]);
 
-  // Save draft
   useEffect(() => {
+    if (draft.chatId !== chatId) return;
     if (text) {
       localStorage.setItem(`draft_${chatId}`, text);
     } else {
       localStorage.removeItem(`draft_${chatId}`);
     }
-  }, [text, chatId]);
+  }, [text, chatId, draft.chatId]);
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setText(e.target.value);
+    setDraft({ chatId, text: e.target.value });
     onTyping(e.target.value.length > 0);
     
     // Auto resize
@@ -78,7 +87,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setActionError(null);
     try {
       await onSendMessage(text);
-      setText('');
+      setDraft({ chatId, text: '' });
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
     } catch (error) {
       console.error('Failed to send the message.', error);
@@ -194,7 +203,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setActionError(null);
     try {
       const improved = await geminiService.improveWriting(text, tone);
-      setText(improved);
+      setDraft({ chatId, text: improved });
     } catch (error) {
       console.error('The AI writing request failed.', error);
       setActionError(error instanceof Error ? error.message : 'The writing suggestion could not be generated.');
@@ -390,7 +399,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                <EmojiPicker 
                  theme={Theme.LIGHT} 
                  onEmojiClick={(data) => {
-                   setText(prev => prev + data.emoji);
+                   setDraft((current) => ({
+                     chatId,
+                     text: (current.chatId === chatId ? current.text : text) + data.emoji,
+                   }));
                    setShowEmojiPicker(false);
                  }} 
                />

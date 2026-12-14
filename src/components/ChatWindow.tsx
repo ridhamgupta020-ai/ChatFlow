@@ -108,6 +108,7 @@ const useMessageMediaUrl = (storedUrl?: string): { url: string | null; error: bo
 
 const MessageItem: React.FC<MessageItemProps> = ({ msg, chat, user, isLast, onReply, onTask, replyToMsg }) => {
   const [showReactions, setShowReactions] = useState(false);
+  const [reactionError, setReactionError] = useState(false);
   const { url: mediaUrl, error: mediaError } = useMessageMediaUrl(msg.mediaUrl);
   const { ref, inView } = useInView({
     triggerOnce: true,
@@ -122,9 +123,22 @@ const MessageItem: React.FC<MessageItemProps> = ({ msg, chat, user, isLast, onRe
     }
   }, [inView, msg, user, chat, isLast]);
 
+  const reactionsByUser = msg.reactionsByUser || {};
+  const reactions = [
+    ...(Array.isArray(msg.reactions)
+      ? msg.reactions.filter((reaction) => !Object.hasOwn(reactionsByUser, reaction.userId))
+      : []),
+    ...Object.values(reactionsByUser).filter((reaction): reaction is NonNullable<typeof reaction> => reaction !== null),
+  ];
+
   const handleReact = (emoji: string) => {
     if (chat?.chatId && user) {
-      chatService.addReaction(chat.chatId, msg.messageId, user.uid, emoji);
+      void chatService.addReaction(chat.chatId, msg.messageId, user.uid, emoji)
+        .then(() => setReactionError(false))
+        .catch((error: unknown) => {
+          console.error('Failed to update the message reaction.', error);
+          setReactionError(true);
+        });
       setShowReactions(false);
     }
   };
@@ -280,27 +294,32 @@ const MessageItem: React.FC<MessageItemProps> = ({ msg, chat, user, isLast, onRe
             {isMe && (
                 msg.status === 'read' 
                   ? <CheckCheck className="h-[14px] w-[14px] text-white" />
+                  : msg.status === 'delivered'
+                    ? <CheckCheck className="h-[14px] w-[14px] text-white opacity-70" />
                   : <Check className="h-[14px] w-[14px] text-white opacity-40" />
             )}
           </div>
 
           {/* Reactions Display */}
-          {msg.reactions && msg.reactions.length > 0 && (
+          {reactions.length > 0 && (
             <div className={cn(
               "absolute -bottom-4 flex -space-x-1",
               isMe ? "right-2" : "left-2"
             )}>
-              {Array.from(new Set(msg.reactions.map(r => r.emoji))).map(emoji => (
+              {Array.from(new Set(reactions.map(r => r.emoji))).map(emoji => (
                 <div key={emoji} className="bg-white rounded-full px-1.5 py-0.5 text-[12px] shadow-sm ring-1 ring-black/5 hover:scale-110 transition-transform cursor-pointer">
                   {emoji}
                 </div>
               ))}
               <div className="bg-gray-50 text-[10px] px-1 py-0.5 rounded-full ring-1 ring-black/5 ml-1 flex items-center text-[#667781] font-bold">
-                {msg.reactions.length}
+                {reactions.length}
               </div>
             </div>
           )}
         </div>
+        {reactionError && (
+          <p className="mt-1 text-xs text-rose-600" role="alert">Reaction could not be saved.</p>
+        )}
 
         {/* Action Bar (Hover only) */}
         <div className={cn(
@@ -533,6 +552,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
         setHasOlderMessages(snapshot.docs.length === MESSAGE_PAGE_SIZE);
       }
 
+      snapshot.docs.forEach((messageDoc, index) => {
+        const message = messageDoc.data();
+        if (message.senderId !== user.uid && message.status === 'sent') {
+          void chatService.markAsDelivered(chatId, messageDoc.id, index === 0)
+            .catch((error: unknown) => {
+              console.error('Failed to mark the message as delivered.', error);
+            });
+        }
+      });
+
       shouldAutoScrollRef.current = isNearBottomRef.current;
       setMessages((current) => mergeMessages(current, latestMessages));
       setIsLoadingMessages(false);
@@ -632,6 +661,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ chatId, onBack }) => {
       const olderMessages = olderPage.docs
         .map((messageDoc) => ({ ...messageDoc.data(), messageId: messageDoc.id } as Message))
         .reverse();
+      olderPage.docs.forEach((messageDoc) => {
+        if (messageDoc.data().senderId !== user?.uid && messageDoc.data().status === 'sent') {
+          void chatService.markAsDelivered(chatId, messageDoc.id, false)
+            .catch((error: unknown) => {
+              console.error('Failed to mark the message as delivered.', error);
+            });
+        }
+      });
       setMessages((current) => mergeMessages(olderMessages, current));
     } catch (error) {
       if (activeChatIdRef.current === chatId) {

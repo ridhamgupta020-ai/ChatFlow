@@ -58,6 +58,7 @@ export interface Message {
   mediaUrl?: string;
   replyTo?: string; // ID of the message being replied to
   reactions?: Reaction[];
+  reactionsByUser?: Record<string, Reaction | null>;
   isPinned?: boolean;
   isEdited?: boolean;
   isDeleted?: boolean;
